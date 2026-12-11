@@ -24,10 +24,25 @@ under the ignored `os/.tools/` prefix by `make tools`.
 
 ## GitHub Actions
 
-The first pushed run is recorded here after it completes. Until then, this file
-claims no GitHub-hosted result.
+### Feature-branch run 48858682289 - success
 
-- Workflow: `.github/workflows/ci.yml`
-- Jobs: `Repository, Rust, and WebAssembly verification` and
-  `QEMU boot verification (direct ELF, GRUB ISO, forced fallback)`
 - Repository: <https://github.com/EZdev0/wsmOS>
+- Branch: `feat/aurora-os`
+- Commit: `b5b7e299dea82e7d7df8a78366fe0903e58f3d1d`
+- Event: push; run number 4, attempt 1
+- Conclusion: `success`, completed 2026-12-11 19:33:26 UTC
+- Run: <https://github.com/EZdev0/wsmOS/actions/runs/48858682289>
+- Job `Repository, Rust, and WebAssembly verification` (150243352720):
+  `success`. The repository check, `rustfmt --check`, 78 unit + 19 integration
+tests, Clippy on three targets, the WebAssembly build, 27 Wasmtime checks, and
+the WASM artifact upload all passed.
+- Job `QEMU boot verification (direct ELF, GRUB ISO, forced fallback)`
+  (150243730836): `success`. The build required `grub-mkrescue` and passed; the
+direct ELF suite, GRUB ISO suite, data-only ISO rejection, forced
+`grub-mkimage` + `xorriso` fallback suite, primary-image restore, and both image
+artifact uploads passed.
+- Artifacts: `aurora-wasm-b5b7e299...` and `aurora-images-b5b7e299...`.
+
+This record names the code commit that introduced the CI split. A later
+documentation-only commit on the same branch is checked by the same workflow;
+its run is visible in the Actions tab.

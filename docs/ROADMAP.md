@@ -15,7 +15,7 @@ This roadmap separates current evidence from future goals. A checked box means c
 
 ## Next: correctness and kernel invariants
 
-- [ ] Run the entire build/test pipeline on CI and fix every compile, lint, image, or boot failure before calling the seed port stable.
+- [x] Run the entire build/test pipeline on CI and fix every compile, lint, image, or boot failure before calling the seed port stable. Feature-branch run 48858682289 is green; the main run is recorded in the Actions tab.
 - [ ] Audit the context-switch ABI, interrupt stack alignment, exception error-code frames, and scheduler lock behavior with dedicated tests and written invariants.
 - [ ] Replace the legacy PIC/PIT path with an APIC-based interrupt/timer abstraction while retaining a QEMU test backend.
 - [ ] Establish a physical memory map from boot information; make page/frame ownership and MMIO mapping explicit rather than treating the shared allocator as a complete VM manager.

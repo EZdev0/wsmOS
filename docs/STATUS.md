@@ -54,6 +54,22 @@ The local gate and the newest GitHub Actions runs are recorded in
 numbers are in [the testing matrix](TESTING.md). Screenshots under
 `docs/images/` are produced by the commands named in that file.
 
+## Preview hosting
+
+The self-contained preview is committed under `docs/preview/` and works when
+served from the repository. GitHub Pages is **not enabled**: the integration
+returned `Your current plan does not support GitHub Pages for this repository.`
+The repository is private and the organization plan does not include Pages for
+private repositories. To publish it:
+
+1. GitHub -> repository **Settings** -> **General** -> **Danger Zone** ->
+   **Change repository visibility** -> **Public** (or upgrade the organization
+   plan to one with private Pages).
+2. **Settings** -> **Pages** -> **Build and deployment** -> Source
+   **Deploy from a branch** -> branch `main`, folder `/docs` -> **Save**.
+
+The site entry is `docs/index.html`; the preview is `docs/preview/index.html`.
+
 ## Next milestone
 
 Add pointer input (mouse focus and window selection), then a block device and a

@@ -46,6 +46,7 @@ make wasm
 make image
 make qemu-test
 make qemu-iso
+make verify     # full local gate in CI order; restores the primary image
 ```
 
 Run `cargo fmt --manifest-path os/Cargo.toml --all` when editing Rust. The tree is formatted and CI enforces `cargo fmt --check`, so a formatting diff fails the gate.

@@ -20,6 +20,7 @@ make tools     # rootless containers only; no-op when host tools exist
 make image     # real grub-mkrescue path, validated El Torito record
 make qemu-test # direct ELF boot, 35 checks
 make qemu-iso  # GRUB ISO boot, 35 checks
+make verify    # one gate: checks, tests, WASM, both boots, fallback
 ```
 
 ## What the current milestone covers
@@ -30,10 +31,14 @@ make qemu-iso  # GRUB ISO boot, 35 checks
   and a bounded HTML/CSS renderer in the shared `no_std` core.
 - 78 host unit tests, 19 host integration tests, 27 Wasmtime ABI checks, and
   35 QEMU checks for each of the ELF, primary ISO, and fallback ISO paths.
-- GitHub Actions: feature run `48858682289` (commit `b5b7e29`) and `main`
-  run `48861055685` (commit `71c3624`) are green. Both the verification job
-  and the QEMU boot job passed, including the required real `grub-mkrescue`
-  image and all three boot paths. See [the CI record](CI.md).
+- `make verify` runs the whole local gate and restores the primary image. A
+  real QEMU screen session is in
+  [the test evidence](TESTING.md#qemu-screen-session-evidence).
+- GitHub Actions: the last verified runs before this change are `main`
+  `48862214000` (commit `a4d8a80`) and `feat/aurora-os` `48859929374`
+  (commit `71c3624`); both are green. Both the
+  verification job and the QEMU boot job passed, including the required real
+  `grub-mkrescue` image and all three boot paths. See [the CI record](CI.md).
 
 ## Next milestone
 

@@ -6,6 +6,8 @@
 
 > **Scope, honestly:** this is an early hobby/learning OS, not a secure general-purpose system. It currently has one privilege level, a bootstrap identity map, an in-memory VFS, legacy PIC/PIT input, a QEMU/Bochs framebuffer path, and no persistent disk, mouse, network driver, or process isolation. See [the roadmap](docs/ROADMAP.md).
 
+![Aurora desktop after a real GRUB ISO boot in QEMU](docs/images/boot-session/boot-02.png)
+
 ## Rust-only runtime
 
 The kernel, desktop compositor, browser/document engine, shell, VFS, scheduler model, WebAssembly ABI, and renderer are Rust. The small x86_64 bootstrap is inline assembly inside the Rust kernel crate. Repository tooling and QEMU automation are Python and shell. **There are no JavaScript or TypeScript runtime sources.**
@@ -41,6 +43,7 @@ make kernel      # build os/dist/aurora-kernel.elf
 make image       # build os/dist/aurora.iso (GRUB tools and xorriso; validated boot record)
 make qemu-test   # direct Multiboot ELF boot tests
 make qemu-iso    # GRUB ISO boot tests
+make verify      # full gate: checks, fmt, clippy, tests, WASM, image, both boots, fallback
 ```
 
 `make image` first tries the host `grub-mkrescue`. It accepts that result only when `xorriso` reports a real El Torito boot record, and otherwise assembles the ISO with `grub-mkimage` plus `xorriso`. The last line names the path used. When there is no root access, `make tools` extracts GRUB, xorriso, and QEMU under the ignored `os/.tools/` prefix; the builder then uses `grub-mkrescue -d os/.tools/root/usr/lib/grub/i386-pc`. For a relocated GRUB install, set `GRUB_ROOT` to the prefix that contains `bin/grub-mkimage` and `lib/grub/i386-pc`; the builder also detects `/tmp/grub-root/usr` in the workshop image. A build that cannot produce a real El Torito image exits non-zero; `make qemu-iso` is the separate proof that the image boots.

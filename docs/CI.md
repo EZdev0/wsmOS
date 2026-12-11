@@ -11,7 +11,7 @@ under the ignored `os/.tools/` prefix by `make tools`.
 
 | Command | Result |
 | --- | --- |
-| `python3 scripts/check_repo.py` | passed: 10 Markdown, 5 TOML, 1 YAML, 5 shell, 4 Python, 0 JavaScript/TypeScript files |
+| `python3 scripts/check_repo.py` | passed: 10 Markdown, 5 TOML, 1 YAML, 6 shell, 4 Python, 0 JavaScript/TypeScript files |
 | `make fmt-check` | passed |
 | `cargo test --manifest-path os/Cargo.toml -p aurora` | 78 unit + 19 integration tests passed |
 | `make clippy` | passed for host, wasm32, and x86_64-unknown-none with `-D warnings` |
@@ -65,3 +65,16 @@ its run is visible in the Actions tab.
   and the image upload passed.
 - Artifacts: `aurora-wasm-71c3624...` (109,553 bytes) and
   `aurora-images-71c3624...` (2,507,898 bytes).
+
+### Main-branch run 48862214000 - success
+
+- Repository: <https://github.com/EZdev0/wsmOS>
+- Branch: `main`
+- Commit: `a4d8a804c6509d17b97eb42701e4da715481a4d8`
+- Event: push; run number 7, attempt 1
+- Conclusion: `success`, completed 2026-12-11 19:53:18 UTC
+- Run: <https://github.com/EZdev0/wsmOS/actions/runs/48862214000>
+- Job `Repository, Rust, and WebAssembly verification` (150255899933):
+  `success`, completed 19:49:40 UTC.
+- Job `QEMU boot verification (direct ELF, GRUB ISO, forced fallback)`
+  (150256179561): `success`, completed 19:53:17 UTC.

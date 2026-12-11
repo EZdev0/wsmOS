@@ -43,6 +43,7 @@ VIEWPORT = (0, 0, 0, 0)
 parser = argparse.ArgumentParser(description="Boot and exercise the wsmOS Aurora kernel in QEMU")
 parser.add_argument("--iso", action="store_true", help="boot dist/aurora.iso through GRUB instead of direct Multiboot loading")
 parser.add_argument("--evidence-dir", help="write selected PNG evidence images to this directory")
+parser.add_argument("--session-dir", help="write an ordered PNG screen session: boot, terminal, and workspaces")
 args = parser.parse_args()
 artifact = ISO if args.iso else KERNEL
 if not os.path.isfile(artifact):
@@ -91,9 +92,9 @@ def cmd(line, wait="aurora> ", timeout=10):
             return out
     return buf[mark:].decode(errors="replace")
 
-def monitor(text):
+def monitor(text, settle=0.6):
     s = socket.socket(socket.AF_UNIX); s.connect(mon_path)
-    time.sleep(0.2); s.send(text.encode() + b"\n"); time.sleep(0.6); s.close()
+    time.sleep(0.2); s.send(text.encode() + b"\n"); time.sleep(settle); s.close()
 
 KEYS = {" ": "spc", "\n": "ret"}
 
@@ -102,9 +103,9 @@ def type_text(text):
         key = KEYS.get(ch, ch.lower())
         monitor(f"sendkey {key}")
 
-def shot(name):
+def shot(name, settle=0.6):
     p = os.path.join(tmp, name)
-    monitor(f"screendump {p}")
+    monitor(f"screendump {p}", settle)
     return open(p, "rb").read()
 
 def ppm_to_png(data):
@@ -126,11 +127,11 @@ def ppm_to_png(data):
             + chunk(b"IDAT", zlib.compress(raw, 6))
             + chunk(b"IEND", b""))
 
-def save_evidence(name, data):
-    if not args.evidence_dir:
+def save_png(directory, name, data):
+    if not directory:
         return
-    os.makedirs(args.evidence_dir, exist_ok=True)
-    with open(os.path.join(args.evidence_dir, name + ".png"), "wb") as image:
+    os.makedirs(directory, exist_ok=True)
+    with open(os.path.join(directory, name + ".png"), "wb") as image:
         image.write(ppm_to_png(data))
 
 def screen_content(data):
@@ -155,6 +156,15 @@ def check(name, cond, info=""):
     passed += 1; print(f"ok - {name}")
 
 try:
+    # A short, real screen session. The first frames show QEMU launch and the
+    # first painted desktop; later frames are captured at the terminal and the
+    # workspace checks. Every frame is the actual QEMU VGA framebuffer.
+    if args.session_dir:
+        for index, delay in enumerate((0.0, 0.8, 0.8), start=1):
+            time.sleep(delay)
+            pump(0.05)
+            save_png(args.session_dir, f"boot-{index:02d}", shot(f"session-boot-{index:02d}.ppm", settle=0.35))
+
     check("boot reaches 'kernel ready'", wait_for("AURORA OS: kernel ready"))
     text = buf.decode(errors="replace")
     for marker in ["heap ready", "IDT, PIC, PIT ready", "framebuffer 1024x768"]:
@@ -198,6 +208,7 @@ try:
     out = cmd("kinfo")
     check("graphical terminal command counter advances", field(out, "ui_cmds") == 1, out)
     terminal_after = shot("terminal-after.ppm")
+    save_png(args.session_dir, "terminal-command", terminal_after)
     check("graphical terminal paints the command result", screen_content(terminal_before) != screen_content(terminal_after))
     type_text("open x")
     monitor("sendkey ret")
@@ -217,7 +228,8 @@ try:
     )
     time.sleep(1.0)
     overflow_shot = shot("terminal-overflow.ppm")
-    save_evidence("terminal-follow", overflow_shot)
+    save_png(args.evidence_dir, "terminal-follow", overflow_shot)
+    save_png(args.session_dir, "terminal-overflow", overflow_shot)
     out = cmd("kinfo")
     follow_scroll = field(out, "scroll")
     check("terminal auto-follows overflown output", field(out, "follow") == 1 and follow_scroll > 0, out)
@@ -232,7 +244,7 @@ try:
         out,
     )
     paused_shot = shot("terminal-paused.ppm")
-    save_evidence("terminal-paused", paused_shot)
+    save_png(args.evidence_dir, "terminal-paused", paused_shot)
     check(
         "paused terminal shows older output",
         screen_content(overflow_shot) != screen_content(paused_shot),
@@ -268,7 +280,7 @@ try:
     )
     monitor("sendkey backspace")
     time.sleep(0.5)
-    save_evidence("terminal-resumed", shot("terminal-resumed.ppm"))
+    save_png(args.evidence_dir, "terminal-resumed", shot("terminal-resumed.ppm"))
 
     monitor("sendkey esc")
     check("Esc returns to Overview", wait_for("[ui] workspace=SYSTEM OVERVIEW", timeout=5))
@@ -281,6 +293,7 @@ try:
     monitor("sendkey 6")
     time.sleep(1.5)
     b = shot("render-lab.ppm")
+    save_png(args.session_dir, "workspace-render-lab", b)
     check("keyboard IRQ switches workspace (document changed)", screen_content(a) != screen_content(b))
     check("keyboard interrupts counted", field(cmd("kinfo"), "keys") > 0)
     pixels = b.split(b"\n", 3)[3]
@@ -288,9 +301,11 @@ try:
     check("render lab paints multiple Rust-rendered colors", len(sampled_colors) > 4, len(sampled_colors))
     monitor("sendkey 4"); time.sleep(1.5)
     c = shot("files.ppm")
+    save_png(args.session_dir, "workspace-files", c)
     check("file workspace differs from render lab", screen_content(c) != screen_content(b))
     monitor("sendkey 5"); time.sleep(1.5)
     d = shot("monitor.ppm")
+    save_png(args.session_dir, "workspace-monitor", d)
     check("system monitor workspace is rendered", screen_content(d) != screen_content(c))
     check("workspace switches are counted", field(cmd("kinfo"), "ui_ws") >= 5)
 

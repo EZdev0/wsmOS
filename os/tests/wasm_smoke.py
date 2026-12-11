@@ -149,6 +149,75 @@ def main() -> int:
     check("browser history navigates forward", result_text(exports["br_forward"](store, browser_id)) == "about:features")
     exports["br_free"](store, browser_id)
 
+    # ------------------------------------------------------------- desktop
+    # These calls are the exact host-to-core path that docs/preview/host.js
+    # uses: initialize, copy the RGBA framebuffer, click, type, resize.
+    exports["desktop_init"](store, 900, 600)
+    desktop = json.loads(result_text(exports["desktop_status_json"](store)) or "null")
+    check("desktop starts without an open window", desktop["focus"] == -1 and desktop["windows"] == [])
+    check("desktop starts with seven app icons", len(desktop["icons"]) == 7, str(desktop["icons"]))
+
+    width = exports["desktop_width"](store)
+    height = exports["desktop_height"](store)
+    pixels_pointer = exports["desktop_render"](store)
+    pixels = bytes(memory.read(store, pixels_pointer, pixels_pointer + width * height * 4))
+    colors = {pixels[offset : offset + 4] for offset in range(0, width * height * 4, 4000)}
+    check("desktop compositor paints a full wallpaper frame", len(colors) > 8, str(len(colors)))
+
+    terminal_icon = next(icon for icon in desktop["icons"] if icon["app"] == "Terminal")
+    tap_x = terminal_icon["x"] + terminal_icon["w"] // 2
+    tap_y = terminal_icon["y"] + 20
+    exports["desktop_pointer"](store, 0, tap_x, tap_y)
+    exports["desktop_pointer"](store, 2, tap_x, tap_y)
+    desktop = json.loads(result_text(exports["desktop_status_json"](store)) or "null")
+    check("icon tap opens and focuses a window", desktop["focusedApp"] == "Terminal")
+
+    def desktop_key(named: str, ch: int = 0, ctrl: int = 0, alt: int = 0, shift: int = 0) -> int:
+        pointer, length = put(named)
+        try:
+            return exports["desktop_key"](store, pointer, length, ch, ctrl, alt, shift)
+        finally:
+            exports["aur_free"](store, pointer, length)
+
+    for character in "calc (2+3)*4":
+        desktop_key("", ord(character))
+    desktop_key("Enter")
+    desktop = json.loads(result_text(exports["desktop_status_json"](store)) or "null")
+    check("focused terminal runs the shared shell", desktop["terminalTail"] == "20", desktop["terminalTail"])
+
+    for character in "theme cyan":
+        desktop_key("", ord(character))
+    desktop_key("Enter")
+    check("shell theme command reaches the desktop", "accent=cyan" in (result_text(exports["desktop_theme_state"](store)) or ""))
+
+    clock_pointer, clock_length = put("09:41")
+    try:
+        exports["desktop_clock"](store, clock_pointer, clock_length)
+    finally:
+        exports["aur_free"](store, clock_pointer, clock_length)
+    exports["desktop_pointer"](store, 0, width - 8, 6)
+    desktop = json.loads(result_text(exports["desktop_status_json"](store)) or "null")
+    check("wallpaper click drops focus but keeps the window", desktop["focus"] == -1 and len(desktop["windows"]) == 1)
+
+    exports["desktop_resize"](store, 400, 620)
+    exports["desktop_pointer"](store, 0, 200, 200)
+    desktop = json.loads(result_text(exports["desktop_status_json"](store)) or "null")
+    check("desktop keeps windows inside a 400 px screen", all(w["x"] + w["w"] <= 400 for w in desktop["windows"]))
+    exports["desktop_resize"](store, 1400, 900)
+    exports["desktop_render"](store)
+    desktop = json.loads(result_text(exports["desktop_status_json"](store)) or "null")
+    check("desktop resizes to 1400 px and keeps its windows", desktop["size"] == [1400, 900] and len(desktop["windows"]) == 1)
+
+    # Host boot order: create the session, then restore the saved VFS.
+    exports["desktop_init"](store, 800, 600)
+    call("fs_write", "/home/user/notes.txt", "persisted-note")
+    saved_files = result_bytes(exports["fs_snapshot"](store))
+    exports["desktop_init"](store, 800, 600)
+    check("fresh session starts from the seeded note", json.loads(result_text(exports["desktop_status_json"](store)))["editorBytes"] == 104)
+    call("fs_restore", saved_files or b"")
+    restored = json.loads(result_text(exports["desktop_status_json"](store)))
+    check("file restore reaches the editor buffer", restored["editorBytes"] == len("persisted-note"), str(restored["editorBytes"]))
+
     print(f"\n{passed} Wasmtime smoke checks passed")
     return 0
 

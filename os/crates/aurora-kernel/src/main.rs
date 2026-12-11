@@ -381,7 +381,30 @@ fn workspace_html(app: DesktopApp, k: &Kernel, display_ok: bool, terminal: &Term
         DesktopApp::Files => files_html(k),
         DesktopApp::Monitor => live_html(k, display_ok),
         DesktopApp::RenderLab => aurora::pages::FEATURES.to_string(),
+        DesktopApp::Editor => kernel_app_page(
+            "Editor",
+            "The browser desktop runs the full editor. In the kernel, use the Terminal to read and write VFS files.",
+        ),
+        DesktopApp::Settings => kernel_app_page(
+            "Settings",
+            "T cycles the accent, Y the wallpaper, and M pauses motion. The browser desktop also shows clickable rows.",
+        ),
+        DesktopApp::Calculator => kernel_app_page(
+            "Calculator",
+            "The kernel calculator is the shell command: calc (2+3)*4.",
+        ),
+        DesktopApp::Docs => kernel_app_page(
+            "Documents",
+            "The browser desktop carries the merged design notes. In the kernel, help lists every shell command.",
+        ),
     }
+}
+
+fn kernel_app_page(title: &str, body: &str) -> String {
+    format!(
+        "<!doctype html><html><head><title>{}</title><style>body {{ background:#0d1626; color:#e8efff; padding:12px 18px; }} h1 {{ color:#ffd479; }} a {{ color:#9ef0c1; }}</style></head><body><h1>{}</h1><p>{}</p><p><a href=\"about:home\">System overview</a></p></body></html>",
+        title, title, body
+    )
 }
 
 struct Ui {
@@ -506,6 +529,7 @@ impl Ui {
                 launcher: if self.launcher { Some(&results) } else { None },
                 launcher_query: &self.launcher_query,
                 status,
+                clock: None,
             },
         );
         if let Some(display) = &self.display {

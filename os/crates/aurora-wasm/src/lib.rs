@@ -13,9 +13,9 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use aurora::browser::Browser;
+use aurora::desktop_session::DesktopSession;
 use aurora::http::{self, Response};
 use aurora::raster::Framebuffer;
-use aurora::shell::Os;
 use aurora::url::Url;
 use aurora::{pages, vfs};
 use core::cell::UnsafeCell;
@@ -29,12 +29,12 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
 }
 
 struct State {
-    os: Os,
     browsers: Vec<Option<Browser>>,
     fb: Framebuffer,
     rgba: Vec<u8>,
     result: Vec<u8>,
     response: Option<Response>,
+    desktop: Option<DesktopSession>,
 }
 
 struct Global(UnsafeCell<Option<State>>);
@@ -46,13 +46,26 @@ fn st() -> &'static mut State {
     // SAFETY: single threaded; no reference escapes a single exported call.
     let slot = unsafe { &mut *STATE.0.get() };
     slot.get_or_insert_with(|| State {
-        os: Os::new(64 * 1024),
         browsers: Vec::new(),
         fb: Framebuffer::new(1, 1),
         rgba: Vec::new(),
         result: Vec::new(),
         response: None,
+        desktop: None,
     })
+}
+
+fn desk() -> &'static mut DesktopSession {
+    let state = st();
+    if state.desktop.is_none() {
+        state.desktop = Some(DesktopSession::new(1024, 768));
+    }
+    state.desktop.as_mut().unwrap()
+}
+
+/// One `Os` for the shell, the VFS, the desktop windows, and the host.
+fn os() -> &'static mut aurora::shell::Os {
+    &mut desk().os
 }
 
 fn s<'a>(ptr: *const u8, len: usize) -> &'a str {
@@ -89,6 +102,100 @@ fn json_str(out: &mut String, v: &str) {
         }
     }
     out.push('"');
+}
+
+// ----------------------------------------------------------------- desktop
+
+/// Create the desktop session at the host's logical canvas size.
+#[no_mangle]
+pub extern "C" fn desktop_init(width: i32, height: i32) -> i32 {
+    let width = width.clamp(280, 4096);
+    let height = height.clamp(240, 4096);
+    st().desktop = Some(DesktopSession::new(width, height));
+    0
+}
+
+#[no_mangle]
+pub extern "C" fn desktop_resize(width: i32, height: i32) {
+    desk().resize(width, height);
+}
+
+#[no_mangle]
+pub extern "C" fn desktop_width() -> i32 {
+    desk().size().0
+}
+
+#[no_mangle]
+pub extern "C" fn desktop_height() -> i32 {
+    desk().size().1
+}
+
+/// Paint the shared compositor and return a pointer to RGBA pixels.
+/// The length is `desktop_width() * desktop_height() * 4` bytes.
+#[no_mangle]
+pub extern "C" fn desktop_render() -> *const u8 {
+    let state = st();
+    let session = state
+        .desktop
+        .get_or_insert_with(|| DesktopSession::new(1024, 768));
+    let (width, height) = session.size();
+    state.fb.resize(width, height);
+    session.render(&mut state.fb);
+    state.fb.write_rgba(&mut state.rgba);
+    state.rgba.as_ptr()
+}
+
+/// Pointer input: kind 0 = down, 1 = move, 2 = up.
+#[no_mangle]
+pub extern "C" fn desktop_pointer(kind: u32, x: i32, y: i32) -> i32 {
+    let session = desk();
+    let handled = match kind {
+        0 => session.pointer_down(x, y),
+        1 => session.pointer_move(x, y),
+        _ => session.pointer_up(),
+    };
+    handled as i32
+}
+
+#[no_mangle]
+pub extern "C" fn desktop_wheel(dy: i32) -> i32 {
+    desk().wheel(dy) as i32
+}
+
+/// Keyboard input. `ptr`/`len` hold a named key such as `Enter` or `Tab`
+/// (empty for a printable character), `ch` is a Unicode code point or 0.
+#[no_mangle]
+pub extern "C" fn desktop_key(
+    ptr: *const u8,
+    len: usize,
+    ch: u32,
+    ctrl: u32,
+    alt: u32,
+    shift: u32,
+) -> i32 {
+    let named = s(ptr, len);
+    let character = char::from_u32(ch);
+    desk().key(named, character, ctrl != 0, alt != 0, shift != 0) as i32
+}
+
+#[no_mangle]
+pub extern "C" fn desktop_clock(ptr: *const u8, len: usize) {
+    desk().set_clock(s(ptr, len));
+}
+
+#[no_mangle]
+pub extern "C" fn desktop_status_json() -> i32 {
+    ret_str(&desk().status_json())
+}
+
+#[no_mangle]
+pub extern "C" fn desktop_theme_state() -> i32 {
+    ret_str(&desk().theme_state())
+}
+
+#[no_mangle]
+pub extern "C" fn desktop_apply_theme(ptr: *const u8, len: usize) -> i32 {
+    desk().apply_theme_state(s(ptr, len)) as i32
 }
 
 // ------------------------------------------------------------------ memory
@@ -128,24 +235,24 @@ pub extern "C" fn aur_version() -> i32 {
 
 #[no_mangle]
 pub extern "C" fn os_exec(ptr: *const u8, len: usize) -> i32 {
-    let out = st().os.exec(s(ptr, len));
+    let out = os().exec(s(ptr, len));
     ret_str(&out)
 }
 
 #[no_mangle]
 pub extern "C" fn os_prompt() -> i32 {
-    let p = st().os.prompt();
+    let p = os().prompt();
     ret_str(&p)
 }
 
 #[no_mangle]
 pub extern "C" fn os_tick(n: u32) {
-    st().os.tick(n.min(10_000));
+    os().tick(n.min(10_000));
 }
 
 #[no_mangle]
 pub extern "C" fn os_stats_json() -> i32 {
-    let os = &st().os;
+    let os = &desk().os;
     let k = (aurora::mem::FRAME_SIZE / 1024) as u64;
     let mut o = String::new();
     o.push_str(&format!(
@@ -187,7 +294,7 @@ fn abs(path: &str) -> String {
 #[no_mangle]
 pub extern "C" fn fs_list(ptr: *const u8, len: usize) -> i32 {
     let p = abs(s(ptr, len));
-    match st().os.vfs.list(&p) {
+    match desk().os.vfs.list(&p) {
         Ok(list) => {
             let mut o = String::from("[");
             for (i, e) in list.iter().enumerate() {
@@ -208,7 +315,7 @@ pub extern "C" fn fs_list(ptr: *const u8, len: usize) -> i32 {
 #[no_mangle]
 pub extern "C" fn fs_read(ptr: *const u8, len: usize) -> i32 {
     let p = abs(s(ptr, len));
-    let data = st().os.vfs.read(&p).map(|d| d.to_vec());
+    let data = desk().os.vfs.read(&p).map(|d| d.to_vec());
     match data {
         Ok(d) => ret_bytes(&d),
         Err(_) => -1,
@@ -218,7 +325,7 @@ pub extern "C" fn fs_read(ptr: *const u8, len: usize) -> i32 {
 #[no_mangle]
 pub extern "C" fn fs_write(pp: *const u8, pl: usize, dp: *const u8, dl: usize) -> i32 {
     let p = abs(s(pp, pl));
-    match st().os.vfs.write(&p, bytes(dp, dl)) {
+    match desk().os.vfs.write(&p, bytes(dp, dl)) {
         Ok(()) => 0,
         Err(_) => -1,
     }
@@ -226,7 +333,7 @@ pub extern "C" fn fs_write(pp: *const u8, pl: usize, dp: *const u8, dl: usize) -
 
 #[no_mangle]
 pub extern "C" fn fs_mkdir(ptr: *const u8, len: usize) -> i32 {
-    match st().os.vfs.mkdir(&abs(s(ptr, len))) {
+    match desk().os.vfs.mkdir(&abs(s(ptr, len))) {
         Ok(()) => 0,
         Err(_) => -1,
     }
@@ -234,7 +341,7 @@ pub extern "C" fn fs_mkdir(ptr: *const u8, len: usize) -> i32 {
 
 #[no_mangle]
 pub extern "C" fn fs_remove(ptr: *const u8, len: usize) -> i32 {
-    match st().os.vfs.remove(&abs(s(ptr, len)), true) {
+    match desk().os.vfs.remove(&abs(s(ptr, len)), true) {
         Ok(()) => 0,
         Err(_) => -1,
     }
@@ -242,7 +349,7 @@ pub extern "C" fn fs_remove(ptr: *const u8, len: usize) -> i32 {
 
 #[no_mangle]
 pub extern "C" fn fs_snapshot() -> i32 {
-    let snap = st().os.vfs.serialize();
+    let snap = desk().os.vfs.serialize();
     ret_bytes(&snap)
 }
 
@@ -250,7 +357,11 @@ pub extern "C" fn fs_snapshot() -> i32 {
 pub extern "C" fn fs_restore(ptr: *const u8, len: usize) -> i32 {
     match vfs::Vfs::deserialize(bytes(ptr, len)) {
         Some(v) => {
-            st().os.vfs = v;
+            let session = desk();
+            session.os.vfs = v;
+            // The desktop session was created before the snapshot arrived; keep
+            // its editor buffer in step with the restored file.
+            session.reload_editor();
             0
         }
         None => -1,

@@ -21,6 +21,8 @@
 //! | `layout`   | block / inline / list / table layout engine                    |
 //! | `raster`   | software rasterizer (XRGB framebuffer)                         |
 //! | `font`     | 8x8 bitmap font access                                         |
+//! | `input`    | PS/2 set-1 keyboard decoder (shift, caps, extended keys)       |
+//! | `terminal` | bounded scrollback, line editor, shell markers, local page     |
 //! | `browser`  | page model, history, hit-testing, built-in `about:` pages      |
 //! | `vfs`      | in-memory virtual file system with (de)serialisation           |
 //! | `sched`    | preemptive priority round-robin scheduler model                |
@@ -37,6 +39,7 @@ pub mod desktop;
 pub mod font;
 pub mod html;
 pub mod http;
+pub mod input;
 pub mod layout;
 pub mod mem;
 pub mod pages;
@@ -44,6 +47,7 @@ pub mod raster;
 pub mod sched;
 pub mod shell;
 pub mod style;
+pub mod terminal;
 pub mod url;
 pub mod vfs;
 

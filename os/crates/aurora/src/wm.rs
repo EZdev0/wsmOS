@@ -97,6 +97,23 @@ impl WindowManager {
         self.focused().map(|w| w.app)
     }
 
+    /// Drop focus without closing anything, used when the wallpaper is clicked.
+    pub fn blur(&mut self) {
+        self.focused = None;
+    }
+
+    /// Replace a window rectangle from a pointer drag or corner resize. The
+    /// result stays inside the screen and above the minimum size.
+    pub fn set_rect(&mut self, id: u32, rect: Rect) -> bool {
+        let bounds = self.bounds;
+        let Some(window) = self.windows.iter_mut().find(|w| w.id == id) else {
+            return false;
+        };
+        window.rect = clamp_rect(rect, bounds);
+        window.maximized = false;
+        true
+    }
+
     pub fn count(&self) -> usize {
         self.windows.len()
     }

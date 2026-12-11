@@ -18,7 +18,7 @@ pub struct AppEntry {
     pub keywords: &'static str,
 }
 
-pub const APPS: [AppEntry; 6] = [
+pub const APPS: [AppEntry; 10] = [
     AppEntry {
         app: DesktopApp::Overview,
         name: "System Overview",
@@ -67,6 +67,38 @@ pub const APPS: [AppEntry; 6] = [
         description: "HTML, CSS, layout, and raster test page.",
         keywords: "html css layout raster paint test",
     },
+    AppEntry {
+        app: DesktopApp::Editor,
+        name: "Editor",
+        short: "Editor",
+        category: "developer",
+        description: "Edit a text note and save it into the VFS.",
+        keywords: "write text note save",
+    },
+    AppEntry {
+        app: DesktopApp::Settings,
+        name: "Settings",
+        short: "Settings",
+        category: "system",
+        description: "Accent, wallpaper, and motion, saved in this browser.",
+        keywords: "theme colour color wallpaper motion preferences",
+    },
+    AppEntry {
+        app: DesktopApp::Calculator,
+        name: "Calculator",
+        short: "Calc",
+        category: "tools",
+        description: "Integer calculator with clickable keys.",
+        keywords: "math arithmetic numbers",
+    },
+    AppEntry {
+        app: DesktopApp::Docs,
+        name: "Documents",
+        short: "Docs",
+        category: "system",
+        description: "Built-in notes on the merge, architecture, and tests.",
+        keywords: "manual guide readme help notes",
+    },
 ];
 
 pub fn entry(app: DesktopApp) -> &'static AppEntry {
@@ -84,6 +116,10 @@ pub fn shortcut(app: DesktopApp) -> u8 {
         DesktopApp::Files => 4,
         DesktopApp::Monitor => 5,
         DesktopApp::RenderLab => 6,
+        DesktopApp::Editor => 7,
+        DesktopApp::Settings => 8,
+        DesktopApp::Calculator => 9,
+        DesktopApp::Docs => 10,
     }
 }
 
@@ -170,8 +206,40 @@ mod tests {
 
     #[test]
     fn empty_query_lists_every_app() {
-        assert_eq!(launch_filter("").len(), 6);
-        assert_eq!(launch_filter("   ").len(), 6);
+        assert_eq!(launch_filter("").len(), APPS.len());
+        assert_eq!(launch_filter("   ").len(), APPS.len());
+    }
+
+    #[test]
+    fn desktop_icons_cover_every_required_app() {
+        // The browser desktop grid is data, not a hand-built list. This guard
+        // keeps an icon from pointing at an app without a manifest entry.
+        assert_eq!(DesktopApp::ICONS.len(), 7);
+        for (index, app) in DesktopApp::ICONS.iter().copied().enumerate() {
+            assert_eq!(entry(app).app, app);
+            assert!(shortcut(app) >= 1);
+            for other in &DesktopApp::ICONS[index + 1..] {
+                assert_ne!(app, *other);
+            }
+        }
+        for required in [
+            DesktopApp::Terminal,
+            DesktopApp::Files,
+            DesktopApp::Editor,
+            DesktopApp::Settings,
+            DesktopApp::Monitor,
+            DesktopApp::Calculator,
+            DesktopApp::Docs,
+        ] {
+            assert!(DesktopApp::ICONS.contains(&required));
+        }
+        assert_eq!(launch_filter("calc").first(), Some(&DesktopApp::Calculator));
+        assert_eq!(
+            launch_filter("settings").first(),
+            Some(&DesktopApp::Settings)
+        );
+        assert_eq!(launch_filter("editor").first(), Some(&DesktopApp::Editor));
+        assert_eq!(launch_filter("docs").first(), Some(&DesktopApp::Docs));
     }
 
     #[test]
@@ -185,7 +253,13 @@ mod tests {
         system.sort_by_key(|app| shortcut(*app));
         assert_eq!(
             system,
-            alloc::vec![DesktopApp::Overview, DesktopApp::Files, DesktopApp::Monitor]
+            alloc::vec![
+                DesktopApp::Overview,
+                DesktopApp::Files,
+                DesktopApp::Monitor,
+                DesktopApp::Settings,
+                DesktopApp::Docs
+            ]
         );
         assert!(launch_filter("nothing-matches-this").is_empty());
     }

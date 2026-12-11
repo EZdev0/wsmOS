@@ -48,6 +48,10 @@ impl Rect {
     pub fn bottom(&self) -> i32 {
         self.y + self.height
     }
+
+    pub fn contains(&self, x: i32, y: i32) -> bool {
+        x >= self.x && y >= self.y && x < self.right() && y < self.bottom()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +62,10 @@ pub enum DesktopApp {
     Files,
     Monitor,
     RenderLab,
+    Editor,
+    Settings,
+    Calculator,
+    Docs,
 }
 
 impl DesktopApp {
@@ -68,6 +76,18 @@ impl DesktopApp {
         DesktopApp::Files,
         DesktopApp::Monitor,
         DesktopApp::RenderLab,
+    ];
+
+    /// Desktop icon grid. Every entry is a full app, not a shortcut to a
+    /// different window; the browser and the kernel paint these same cells.
+    pub const ICONS: [DesktopApp; 7] = [
+        DesktopApp::Terminal,
+        DesktopApp::Files,
+        DesktopApp::Editor,
+        DesktopApp::Settings,
+        DesktopApp::Monitor,
+        DesktopApp::Calculator,
+        DesktopApp::Docs,
     ];
 
     /// Map set-1 keyboard make-codes for the number row to desktop apps.
@@ -117,6 +137,10 @@ impl DesktopApp {
             Self::Files => "FILE EXPLORER",
             Self::Monitor => "SYSTEM MONITOR",
             Self::RenderLab => "RENDER LAB",
+            Self::Editor => "TEXT EDITOR",
+            Self::Settings => "SETTINGS",
+            Self::Calculator => "CALCULATOR",
+            Self::Docs => "DOCUMENTS",
         }
     }
 
@@ -128,6 +152,10 @@ impl DesktopApp {
             Self::Files => "vfs://root/",
             Self::Monitor => "aurora://monitor",
             Self::RenderLab => "about:features",
+            Self::Editor => "vfs://home/user/notes.txt",
+            Self::Settings => "aurora://settings",
+            Self::Calculator => "aurora://calc",
+            Self::Docs => "aurora://docs",
         }
     }
 
@@ -139,16 +167,18 @@ impl DesktopApp {
             Self::Files => "4 FILES",
             Self::Monitor => "5 SYS",
             Self::RenderLab => "6 LAB",
+            Self::Editor => "7 EDIT",
+            Self::Settings => "8 SET",
+            Self::Calculator => "9 CALC",
+            Self::Docs => "0 DOCS",
         }
     }
 
+    /// Every app surface follows the one theme accent, so `theme cyan`
+    /// changes the icons, dock, window border, and page tint together.
     fn accent(self, theme: Theme) -> u32 {
-        match self {
-            Self::Overview | Self::Monitor => theme.accent_rgb(),
-            Self::Browser | Self::RenderLab => Accent::Violet.rgb(),
-            Self::Terminal => Accent::Lime.rgb(),
-            Self::Files => COLOR_PINK,
-        }
+        let _ = self;
+        theme.accent_rgb()
     }
 }
 
@@ -180,6 +210,9 @@ pub struct Session<'a> {
     pub launcher: Option<&'a [DesktopApp]>,
     pub launcher_query: &'a str,
     pub status: DesktopStatus,
+    /// Wall clock in `HH:MM`. The host supplies local time; the kernel passes
+    /// `None`, because it has no RTC driver and shows uptime instead.
+    pub clock: Option<&'a str>,
 }
 
 pub struct DesktopRenderer;
@@ -221,12 +254,172 @@ impl DesktopRenderer {
         content_rect(Self::window_bounds(width, height))
     }
 
+    /// Icon columns adapt to the screen: one column on a wide, short screen,
+    /// up to four on a phone, so the whole grid stays above the dock.
+    pub fn icon_columns(width: i32, height: i32) -> i32 {
+        let cell_height = 86;
+        let rows = ((height - 62 - 120).max(86) / cell_height).max(1);
+        ((DesktopApp::ICONS.len() as i32 + rows - 1) / rows)
+            .clamp(1, 4)
+            .min((width / 80).max(1))
+    }
+
+    /// One icon cell (tile plus label). Painting and hit-testing share it.
+    pub fn icon_rect(index: usize, width: i32, height: i32) -> Rect {
+        let columns = Self::icon_columns(width, height).max(1);
+        let start_x = if width < 620 { 8 } else { 20 };
+        let cell_width = if width < columns * 90 + start_x {
+            ((width - start_x - 4) / columns).max(64)
+        } else {
+            88
+        };
+        let column = index as i32 % columns;
+        let row = index as i32 / columns;
+        Rect::new(
+            start_x + column * cell_width,
+            62 + row * 86,
+            cell_width - 6,
+            80,
+        )
+    }
+
+    /// Window control hit areas. They are larger than the painted dots.
+    // The three 10 px dots sit at `right - 86`, `right - 69`, and
+    // `right - 52`; the hit boxes are 20 px wide and centred on them.
+    pub fn close_rect(rect: Rect) -> Rect {
+        Rect::new(rect.x + rect.width - 91, rect.y + 11, 20, 20)
+    }
+
+    pub fn minimize_rect(rect: Rect) -> Rect {
+        Rect::new(rect.x + rect.width - 74, rect.y + 11, 20, 20)
+    }
+
+    pub fn maximize_rect(rect: Rect) -> Rect {
+        Rect::new(rect.x + rect.width - 57, rect.y + 11, 20, 20)
+    }
+
+    pub fn title_rect(rect: Rect) -> Rect {
+        Rect::new(
+            rect.x + 4,
+            rect.y + 4,
+            (rect.width - 100).max(1),
+            Self::TITLE_HEIGHT + 4,
+        )
+    }
+
+    /// Bottom-right corner used for pointer resizing.
+    pub fn grip_rect(rect: Rect) -> Rect {
+        Rect::new(rect.x + rect.width - 22, rect.y + rect.height - 22, 22, 22)
+    }
+
+    /// Top-bar launcher button. It stays reachable after windows cover the
+    /// icon grid, and it is the pointer equivalent of Ctrl+K.
+    pub fn menu_rect() -> Rect {
+        Rect::new(160, 9, 54, 26)
+    }
+
+    /// Dock slot for one entry; mirrors `paint_dock`.
+    pub fn dock_slot_rect(index: usize, width: i32, height: i32) -> Rect {
+        let dock_width = (width - 48).clamp(1, 600);
+        let dock_x = (width - dock_width) / 2;
+        let dock_y = (height - Self::DOCK_HEIGHT - Self::BOTTOM_MARGIN).max(0);
+        let slot = (dock_width / DesktopApp::DOCK.len() as i32).max(1);
+        Rect::new(
+            dock_x + index as i32 * slot,
+            dock_y,
+            slot,
+            Self::DOCK_HEIGHT,
+        )
+    }
+
+    /// Launcher panel and rows; painting and pointer clicks share them.
+    pub fn launcher_rect(width: i32, height: i32, results: usize) -> Rect {
+        let panel_width = 520.min((width - 32).max(200));
+        let rows = results.max(1) as i32;
+        let panel_height = (96 + rows * 30 + 44).min((height - 32).max(120));
+        Rect::new(
+            (width - panel_width) / 2,
+            (height - panel_height) / 2,
+            panel_width,
+            panel_height,
+        )
+    }
+
+    pub fn launcher_row_rect(index: usize, width: i32, height: i32, results: usize) -> Rect {
+        let panel = Self::launcher_rect(width, height, results);
+        let rows = results.max(1) as i32;
+        let row_y = panel.y + 92 + index as i32 * 30;
+        let visible = row_y + 28 <= panel.y + panel.height - 32;
+        if index as i32 >= rows || !visible {
+            return Rect::new(panel.x + 14, panel.y + 92, panel.width - 28, 0);
+        }
+        Rect::new(panel.x + 14, row_y - 4, panel.width - 28, 28)
+    }
+
+    /// One label in the window strip. The strip is also the taskbar, so a
+    /// click restores or focuses that window.
+    pub fn strip_item_rect(index: usize, width: i32, height: i32, labels: &[(&str, bool)]) -> Rect {
+        let dock_y = (height - Self::DOCK_HEIGHT - Self::BOTTOM_MARGIN).max(0);
+        let strip_y = (dock_y - Self::STRIP_HEIGHT - Self::STRIP_GAP).max(0);
+        let limit = if width < 720 { width - 16 } else { width - 260 };
+        let mut x = 16;
+        for (position, (label, minimized)) in labels.iter().enumerate() {
+            let extra = if *minimized { 6 } else { 0 };
+            let item_width = (label.len() as i32 + extra) * 8 + 22;
+            if x + item_width > limit {
+                break;
+            }
+            if position == index {
+                return Rect::new(x, strip_y + 3, item_width, Self::STRIP_HEIGHT - 6);
+            }
+            x += item_width + 6;
+        }
+        Rect::new(0, 0, 0, 0)
+    }
+
+    fn paint_icons(target: &mut Framebuffer, session: &Session) {
+        for (index, app) in DesktopApp::ICONS.iter().copied().enumerate() {
+            let cell = Self::icon_rect(index, target.width, target.height);
+            if cell.y + cell.height > target.height - Self::DOCK_HEIGHT - 20 {
+                break;
+            }
+            let accent = app.accent(session.theme);
+            let tile_x = cell.x + (cell.width - 48) / 2;
+            rounded_rect(target, tile_x + 2, cell.y + 3, 48, 48, 13, 0x050914);
+            rounded_rect(target, tile_x, cell.y, 48, 48, 13, 0x131e30);
+            stroke_rect(target, tile_x, cell.y, 48, 48, accent);
+            rounded_rect(target, tile_x + 14, cell.y + 12, 20, 20, 7, accent);
+            let mark = apps::entry(app).short.chars().next().unwrap_or('?');
+            target.draw_text(
+                tile_x + 21,
+                cell.y + 18,
+                &format!("{}", mark),
+                0x131e30,
+                1,
+                true,
+                false,
+            );
+            let label = apps::entry(app).short;
+            let label_width = label.len() as i32 * 6;
+            target.draw_text(
+                cell.x + (cell.width - label_width) / 2,
+                cell.y + 56,
+                label,
+                COLOR_TEXT,
+                1,
+                true,
+                false,
+            );
+        }
+    }
+
     pub fn render(target: &mut Framebuffer, session: Session) {
         target.reset_clip();
         // Start from a known pixel state. The backdrop covers the whole screen,
         // but a full clear also removes any pixels left by a clipped frame.
         target.clear(0x05070c);
         Self::paint_backdrop(target, session.theme, session.status.animation_frame);
+        Self::paint_icons(target, &session);
         Self::paint_topbar(target, &session);
         for window in session.windows {
             if window.minimized {
@@ -339,36 +532,52 @@ impl DesktopRenderer {
         rounded_rect(target, 20, 17, 10, 10, 5, 0x0b1220);
         target.draw_text(44, 15, "WSMOS / AURORA", COLOR_TEXT, 1, true, false);
 
-        let focus = session
-            .windows
-            .iter()
-            .find(|w| Some(w.id) == session.focused)
-            .map(|w| apps::entry(w.app).name)
-            .unwrap_or("Desktop");
-        target.draw_text(192, 15, focus, COLOR_MUTED, 1, false, false);
-
-        let total = session.status.allocator_total_kib.max(1);
-        let used = session.status.allocator_used_kib.min(total);
-        let percent = used.saturating_mul(100) / total;
-        let minutes = session.status.uptime_seconds / 60;
-        let seconds = session.status.uptime_seconds % 60;
-        let right = format!(
-            "{} WIN  |  ALLOC {}%  |  UP {:02}:{:02}",
-            session.windows.len(),
-            percent,
-            minutes % 100,
-            seconds
-        );
-        let text_width = right.len() as i32 * 8;
-        target.draw_text(
-            (target.width - text_width - 18).max(340),
-            15,
-            &right,
-            accent,
-            1,
-            true,
-            false,
-        );
+        // The narrow layout keeps the brand and the clock only. At 400 px a
+        // focus label and the allocator line would overlap the clock.
+        let clock_width = session.clock.map(|c| c.len() as i32 * 8 + 24).unwrap_or(0);
+        let wide = target.width >= 700;
+        if target.width >= 900 {
+            let focus = session
+                .windows
+                .iter()
+                .find(|w| Some(w.id) == session.focused)
+                .map(|w| apps::entry(w.app).name)
+                .unwrap_or("Desktop");
+            target.draw_text(232, 15, focus, COLOR_MUTED, 1, false, false);
+        }
+        if wide {
+            let total = session.status.allocator_total_kib.max(1);
+            let used = session.status.allocator_used_kib.min(total);
+            let percent = used.saturating_mul(100) / total;
+            let minutes = session.status.uptime_seconds / 60;
+            let seconds = session.status.uptime_seconds % 60;
+            let right = format!(
+                "{} WIN  |  ALLOC {}%  |  UP {:02}:{:02}",
+                session.windows.len(),
+                percent,
+                minutes % 100,
+                seconds
+            );
+            let text_width = right.len() as i32 * 8;
+            target.draw_text(
+                (target.width - text_width - clock_width - 18).max(420),
+                15,
+                &right,
+                accent,
+                1,
+                true,
+                false,
+            );
+        }
+        let menu = Self::menu_rect();
+        rounded_rect(target, menu.x, menu.y, menu.width, menu.height, 8, 0x1a2438);
+        stroke_rect(target, menu.x, menu.y, menu.width, menu.height, 0x31405b);
+        target.draw_text(menu.x + 11, menu.y + 9, "APPS", COLOR_TEXT, 1, true, false);
+        if let Some(clock) = session.clock {
+            let x = (target.width - clock_width - 12).max(target.width / 2);
+            rounded_rect(target, x, 9, clock_width, 26, 8, 0x1a2438);
+            target.draw_text(x + 12, 15, clock, accent, 1, true, false);
+        }
 
         let sweep_width = 90.min(target.width).max(1);
         let span = (target.width + sweep_width).max(1);
@@ -440,25 +649,29 @@ impl DesktopRenderer {
             true,
             false,
         );
-        let mode = if window.maximized { "MAX" } else { "FLOAT" };
-        target.draw_text(
-            (rect.x + 260).min(rect.x + rect.width - 200),
-            rect.y + 15,
-            mode,
-            if focused { accent } else { COLOR_DIM },
-            1,
-            false,
-            false,
-        );
-        target.draw_text(
-            (rect.x + rect.width - 148).max(rect.x + 40),
-            rect.y + 15,
-            &format!("WIN {}", window.id),
-            COLOR_MUTED,
-            1,
-            false,
-            false,
-        );
+        // Narrow windows drop the mode and window number instead of drawing
+        // them over the control dots.
+        if rect.width >= 460 {
+            let mode = if window.maximized { "MAX" } else { "FLOAT" };
+            target.draw_text(
+                (rect.x + 260).min(rect.x + rect.width - 200),
+                rect.y + 15,
+                mode,
+                if focused { accent } else { COLOR_DIM },
+                1,
+                false,
+                false,
+            );
+            target.draw_text(
+                (rect.x + rect.width - 148).max(rect.x + 40),
+                rect.y + 15,
+                &format!("WIN {}", window.id),
+                COLOR_MUTED,
+                1,
+                false,
+                false,
+            );
+        }
 
         let controls_x = (rect.x + rect.width - 86).max(rect.x + 4);
         let control_y = rect.y + 16;
@@ -487,15 +700,35 @@ impl DesktopRenderer {
             false,
             false,
         );
-        target.draw_text(
-            (rect.x + rect.width - 236).max(rect.x + 48),
-            address_y + 11,
-            "LOCAL / NO JAVASCRIPT",
-            COLOR_MUTED,
-            1,
-            false,
-            false,
-        );
+        if rect.width >= 470 {
+            target.draw_text(
+                (rect.x + rect.width - 236).max(rect.x + 48),
+                address_y + 11,
+                "SHARED RUST UI",
+                COLOR_MUTED,
+                1,
+                false,
+                false,
+            );
+        }
+        // Resize grip: three short strokes in the corner.
+        for step in 0..3 {
+            let inset = 6 + step * 4;
+            target.fill_rect(
+                rect.x + rect.width - inset,
+                rect.y + rect.height - 4,
+                3,
+                1,
+                if focused { accent } else { COLOR_DIM },
+            );
+            target.fill_rect(
+                rect.x + rect.width - 4,
+                rect.y + rect.height - inset,
+                1,
+                3,
+                if focused { accent } else { COLOR_DIM },
+            );
+        }
 
         let content = content_rect(rect);
         target.fill_rect(
@@ -544,8 +777,15 @@ impl DesktopRenderer {
                 if window.minimized { " [MIN]" } else { "" }
             );
             let width = label.len() as i32 * 8 + 22;
-            if x + width > target.width - 260 {
-                target.draw_text(x, strip_y + 8, "...", COLOR_DIM, 1, false, false);
+            let list_limit = if target.width < 720 {
+                target.width - 16
+            } else {
+                target.width - 260
+            };
+            if x + width > list_limit {
+                if target.width >= 720 {
+                    target.draw_text(x, strip_y + 8, "...", COLOR_DIM, 1, false, false);
+                }
                 break;
             }
             let focused = session.focused == Some(window.id);
@@ -578,15 +818,17 @@ impl DesktopRenderer {
             );
             x += width + 6;
         }
-        target.draw_text(
-            (target.width - 268).max(x),
-            strip_y + 8,
-            "ALT+TAB CYCLE  |  CTRL+K LAUNCH",
-            COLOR_DIM,
-            1,
-            false,
-            false,
-        );
+        if target.width >= 720 {
+            target.draw_text(
+                (target.width - 268).max(x),
+                strip_y + 8,
+                "ALT+TAB CYCLE  |  CTRL+K LAUNCH",
+                COLOR_DIM,
+                1,
+                false,
+                false,
+            );
+        }
     }
 
     fn paint_dock(target: &mut Framebuffer, session: &Session) {
@@ -620,32 +862,68 @@ impl DesktopRenderer {
         let slot_width = dock_width / count.max(1);
         for (index, app) in DesktopApp::DOCK.iter().copied().enumerate() {
             let left = dock_x + index as i32 * slot_width;
+            // A 400 px screen cannot hold six labels; keep the icons.
+            let compact = slot_width < 84;
             if Some(app) == focused_app {
-                rounded_rect(
-                    target,
-                    left + 3,
-                    dock_y + 5,
-                    (slot_width - 6).max(1),
-                    43,
-                    10,
-                    0x26334d,
-                );
+                if compact {
+                    rounded_rect(
+                        target,
+                        left + (slot_width - 32) / 2,
+                        dock_y + 6,
+                        32,
+                        40,
+                        9,
+                        0x26334d,
+                    );
+                } else {
+                    rounded_rect(
+                        target,
+                        left + 3,
+                        dock_y + 5,
+                        (slot_width - 6).max(1),
+                        43,
+                        10,
+                        0x26334d,
+                    );
+                }
             }
             let icon_color = app.accent(session.theme);
-            rounded_rect(target, left + 9, dock_y + 12, 14, 14, 5, icon_color);
-            target.fill_rect(left + 13, dock_y + 16, 6, 6, 0x111a2b);
+            let icon_x = if compact {
+                left + (slot_width - 16) / 2
+            } else {
+                left + 9
+            };
+            rounded_rect(target, icon_x, dock_y + 12, 16, 16, 6, icon_color);
+            let mark = apps::entry(app).short.chars().next().unwrap_or('?');
             target.draw_text(
-                left + 28,
+                icon_x + 5,
                 dock_y + 16,
-                app.dock_label(),
-                COLOR_TEXT,
+                &format!("{}", mark),
+                0x111a2b,
                 1,
-                Some(app) == focused_app,
+                true,
                 false,
             );
+            if !compact {
+                target.draw_text(
+                    left + 30,
+                    dock_y + 16,
+                    app.dock_label(),
+                    COLOR_TEXT,
+                    1,
+                    Some(app) == focused_app,
+                    false,
+                );
+            }
             if session.windows.iter().any(|w| w.app == app) {
                 let running = session.windows.iter().filter(|w| w.app == app).count() as i32;
-                target.fill_rect(left + 10, dock_y + 44, 6 + running * 4, 3, icon_color);
+                target.fill_rect(
+                    left + (slot_width - (6 + running * 4)) / 2,
+                    dock_y + 44,
+                    6 + running * 4,
+                    3,
+                    icon_color,
+                );
             }
         }
     }
@@ -983,6 +1261,7 @@ mod tests {
                 launcher: None,
                 launcher_query: "",
                 status: status(),
+                clock: None,
             },
         );
         assert_eq!(target.get(viewport.x, viewport.y), 0xff0000);
@@ -1050,6 +1329,7 @@ mod tests {
                 launcher: None,
                 launcher_query: "",
                 status: status(),
+                clock: None,
             },
         );
         theme.accent = Accent::Cyan;
@@ -1062,6 +1342,7 @@ mod tests {
                 launcher: None,
                 launcher_query: "",
                 status: status(),
+                clock: None,
             },
         );
         assert_ne!(lime.pixels, cyan.pixels);
@@ -1084,6 +1365,7 @@ mod tests {
                     launcher,
                     launcher_query: "term",
                     status: status(),
+                    clock: None,
                 },
             );
         };

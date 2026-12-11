@@ -40,6 +40,7 @@ pub mod apps;
 pub mod browser;
 pub mod css;
 pub mod desktop;
+pub mod desktop_session;
 pub mod font;
 pub mod html;
 pub mod http;

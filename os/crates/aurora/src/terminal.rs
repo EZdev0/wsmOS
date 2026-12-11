@@ -52,6 +52,15 @@ impl Terminal {
         &self.input
     }
 
+    /// Last non-empty scrollback line, used by status output and tests.
+    pub fn tail(&self) -> Option<&str> {
+        self.lines
+            .iter()
+            .rev()
+            .find(|line| !line.trim().is_empty())
+            .map(|line| line.as_str())
+    }
+
     /// Replace the whole line, used by completion.
     pub fn set_input(&mut self, text: &str) {
         self.input.clear();
@@ -160,7 +169,7 @@ impl Terminal {
              pre{{background:#0a1424;color:#c9f7dd;padding:10px 12px;border:1px solid #2f4a63;font-size:14px;margin:0}}\
              .dim{{color:#8ea6c8;font-size:14px}}\
              </style></head><body><h1>Terminal / Rust shell</h1><pre>{}</pre>\
-             <p class=dim>Live in-kernel shell. No JavaScript, no host terminal.</p></body></html>",
+             <p class=dim>Live Rust shell. The same code runs in the kernel and in this session.</p></body></html>",
             body
         )
     }

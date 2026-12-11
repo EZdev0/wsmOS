@@ -1,0 +1,9 @@
+[package]
+name = "aurora"
+version = "0.1.0"
+edition = "2021"
+description = "Aurora OS core: browser engine (HTML/CSS/layout/raster), HTTP/1.1, URL, VFS, scheduler, frame allocator, shell. no_std + alloc, integer-only."
+license = "MIT"
+
+[dependencies]
+font8x8 = { version = "0.3", default-features = false }

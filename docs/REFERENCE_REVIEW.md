@@ -38,6 +38,17 @@ These projects were selected as representative references rather than an attempt
 
 Design choices taken from these references are limited to principles: truthful scope, explicit boundaries, incremental boot tests, modular Rust code, and measurable rendering. No project is represented as an upstream dependency.
 
+### Live landscape check (11 December 2026)
+
+A second, current check was made before the final UI work. These links are evidence of an active Rust OS ecosystem, not new dependencies:
+
+- [Red Bear OS 0.3.4](https://redbearos.org/) (17 November 2026) is a Redox-derived Rust microkernel that targets real x86_64 hardware and a KDE/Wayland desktop. Lesson: a desktop and device support are long-running engineering work, and claims must name the tested machines.
+- [Rust OSDev, September 2026](https://rust-osdev.com/this-month/2026-09) reports an `x86_64` 0.16.0 release candidate. Lesson: keep architecture helpers and boot assumptions versioned; this project pins its own toolchain and uses a small assembly boundary instead of a hidden bootloader framework.
+- [vibeOS](https://github.com/DimitriFourny/vibeOS) (created 4 December 2026) is an arm64 Rust desktop experiment with no third-party runtime code. Lesson: a small framebuffer desktop can be real and testable without a web-view stack, which matches this project's scope.
+- [Redox OS](https://www.redox-os.org/) and [Theseus](https://github.com/theseus-os/Theseus) remain the two most useful architecture contrasts: a Unix-compatible microkernel ecosystem versus an intralingual single-address-space research design.
+
+No source, assets, or branding were copied from these projects. wsmOS Aurora remains a ring-0 prototype with a software document engine, not a microkernel or a daily-driver OS.
+
 ## Scope decisions
 
 1. Keep the actual desktop and renderer in Rust and framebuffer output; do not preserve a React/Next.js web shell.

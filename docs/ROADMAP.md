@@ -9,6 +9,7 @@ This roadmap separates current evidence from future goals. A checked box means c
 - [x] Serial console, IDT, legacy PIC/PIT, PS/2 keyboard IRQ queue, and QEMU/Bochs VBE framebuffer path.
 - [x] Timer-driven ring-0 kernel-thread switching exercised by the QEMU harness.
 - [x] Rust software compositor and shared HTML/CSS/layout/raster engine, with a keyboard-controlled desktop workspace view.
+- [x] Set-1 keyboard decoder and an in-desktop terminal that runs the shared Rust shell (typed input, scrollback, command output).
 - [x] In-memory VFS, shell, URL/HTTP parsing, and raw C-ABI WebAssembly build.
 - [x] Unit/integration, Wasmtime ABI, repository, ISO-build, and QEMU boot checks wired into CI.
 
@@ -18,7 +19,8 @@ This roadmap separates current evidence from future goals. A checked box means c
 - [ ] Audit the context-switch ABI, interrupt stack alignment, exception error-code frames, and scheduler lock behavior with dedicated tests and written invariants.
 - [ ] Replace the legacy PIC/PIT path with an APIC-based interrupt/timer abstraction while retaining a QEMU test backend.
 - [ ] Establish a physical memory map from boot information; make page/frame ownership and MMIO mapping explicit rather than treating the shared allocator as a complete VM manager.
-- [ ] Add keyboard layout decoding, mouse input, focus/selection, and a genuinely interactive on-screen terminal.
+- [x] Add keyboard layout decoding and a genuinely interactive on-screen terminal.
+- [ ] Add mouse input, pointer focus, window selection, and draggable/resizable windows.
 - [ ] Split the desktop compositor, window management, and input dispatch into testable core components; preserve bounded redraw and dirty-region behavior.
 
 ## Next: storage and isolation

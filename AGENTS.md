@@ -11,10 +11,10 @@ This repository builds **wsmOS Aurora**, an experimental Rust-first x86_64 opera
 
 ## Architecture map
 
-- `os/crates/aurora/` is the `no_std + alloc` shared core. It owns the URL/HTTP, HTML/CSS, layout, raster, desktop compositor, VFS, scheduler model, and shell logic. Preserve `#![forbid(unsafe_code)]` in this crate.
-- `os/crates/aurora-kernel/` owns the x86_64 kernel. `boot.rs` contains the Multiboot/long-mode assembly; `arch.rs` is the port-I/O, interrupt, timer, PCI, serial, and Bochs-VBE boundary; `main.rs` owns the kernel loop and hardware-backed UI integration.
+- `os/crates/aurora/` is the `no_std + alloc` shared core. It owns the URL/HTTP, HTML/CSS, layout, raster, desktop compositor, keyboard decoding, terminal model, VFS, scheduler model, and shell logic. Preserve `#![forbid(unsafe_code)]` in this crate.
+- `os/crates/aurora-kernel/` owns the x86_64 kernel. `boot.rs` contains the Multiboot/long-mode assembly; `arch.rs` is the port-I/O, interrupt, timer, PCI, serial, and Bochs-VBE boundary; `main.rs` owns the kernel loop, graphical terminal, and hardware-backed UI integration.
 - `os/crates/aurora-wasm/` exports the shared core through a raw C ABI. Treat every pointer and length as an ABI boundary; validate inputs where practical and keep the host interface minimal.
-- `os/scripts/` contains build and QEMU tooling. `os/tests/wasm_smoke.py` executes the compiled module with Wasmtime.
+- `os/scripts/` contains build and QEMU tooling. `build-iso.sh` supports both the host `grub-mkrescue` path and a self-contained `grub-mkimage` + `xorriso` fallback; every image must pass its El Torito guard. `fetch-tools.sh` extracts a rootless GRUB/xorriso/QEMU prefix under the ignored `os/.tools/`. `os/tests/wasm_smoke.py` executes the compiled module with Wasmtime.
 - `docs/` is the project source of truth for architecture, boot instructions, tests, boundaries, and roadmap.
 
 ## Change discipline
@@ -25,22 +25,27 @@ This repository builds **wsmOS Aurora**, an experimental Rust-first x86_64 opera
 4. Keep kernel `unsafe` limited to hardware/ABI obligations. Explain the invariant at each new unsafe boundary. Do not introduce `unsafe` into the shared core.
 5. Keep allocations and lengthy work out of interrupt handlers. If an interrupt path, lock order, allocator, or context switch changes, document the invariant and add a focused QEMU check.
 6. Keep all paths and generated artifacts reproducible. Do not commit `os/target/`, `os/dist/`, compiler output, or screenshots unless explicitly requested.
-7. Validate workflow/configuration edits with `python scripts/check_repo.py`; it parses all tracked TOML/YAML, checks local Markdown links, and enforces the JavaScript/TypeScript source ban.
+7. Validate workflow/configuration edits with `python scripts/check_repo.py`; it parses all tracked TOML/YAML (rejecting duplicate keys and invalid workflow jobs/action pins), syntax-checks bash and Python, checks local Markdown links, and enforces the JavaScript/TypeScript source ban.
 8. Do not claim a check passed unless it actually ran. If the required Rust/QEMU tools are absent, record that limitation and rely on CI for those gates rather than simulating their output.
+9. Keep the terminal model and its page composition in the shared `aurora` core where possible; the kernel provides hardware input and the system commands it alone owns (`kinfo`, `poweroff`). Add host tests for new terminal behavior.
+10. Do not bypass or weaken the ISO El Torito guard, and do not report an image as buildable from structure alone. Run the ISO QEMU suite after changing the builder; if the host `grub-mkrescue` is relocated or broken, exercise the self-contained fallback. The guard must match a complete `xorriso` report line, not a prefix of it; the MBR details follow `El Torito` on hybrid BIOS images.
+11. Use the real `grub-mkrescue` path when it is available. Pass `-d "$GRUB_MODULE_DIR"` so a relocated GRUB prefix works. The rootless `os/.tools/` prefix is generated and ignored; do not commit it. CI installs the same tools with `apt` and must not depend on `os/.tools/`.
 
 ## Standard commands
 
 ```sh
 python -m pip install -r tools/requirements.txt
 python scripts/check_repo.py
+make tools
+cargo fmt --manifest-path os/Cargo.toml --all -- --check
 cargo test --manifest-path os/Cargo.toml -p aurora
-cargo clippy --manifest-path os/Cargo.toml -p aurora --all-targets
-cargo clippy --manifest-path os/Cargo.toml -p aurora-wasm --target wasm32-unknown-unknown
-cargo clippy --manifest-path os/Cargo.toml -p aurora-kernel --target x86_64-unknown-none
+cargo clippy --manifest-path os/Cargo.toml -p aurora --all-targets -- -D warnings
+cargo clippy --manifest-path os/Cargo.toml -p aurora-wasm --target wasm32-unknown-unknown -- -D warnings
+cargo clippy --manifest-path os/Cargo.toml -p aurora-kernel --target x86_64-unknown-none -- -D warnings
 make wasm
 make image
 make qemu-test
 make qemu-iso
 ```
 
-Use `cargo fmt --manifest-path os/Cargo.toml --all` when editing Rust. The imported seed code was not uniformly formatted when supplied; do not claim a full-tree format check is enforced until it has been run and the baseline is clean.
+Run `cargo fmt --manifest-path os/Cargo.toml --all` when editing Rust. The tree is formatted and CI enforces `cargo fmt --check`, so a formatting diff fails the gate.

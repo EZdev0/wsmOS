@@ -12,13 +12,15 @@ os/
 │   ├── html.rs / css.rs        Bounded HTML and CSS parsers
 │   ├── style.rs / layout.rs    Cascade, block/inline/list/table layout
 │   ├── raster.rs / desktop.rs Software document painter and desktop compositor
+│   ├── input.rs                PS/2 set-1 keyboard decoder
+│   ├── terminal.rs             Scrollback, line editor, shell markers, local page
 │   ├── vfs.rs / shell.rs       In-memory filesystem and shell logic
 │   ├── sched.rs / mem.rs       Scheduler and frame-allocation model
 │   └── url.rs / http.rs        URL resolution and HTTP/1.1 parsing/building
 ├── crates/aurora-kernel/       x86_64 kernel and hardware boundary
 │   ├── src/boot.rs             Multiboot 1 header and long-mode bootstrap
 │   ├── src/arch.rs             Port I/O, serial, IDT, PIC/PIT, PCI, Bochs VBE
-│   └── src/main.rs             Interrupt dispatch, kernel loop, shell, UI wiring
+│   └── src/main.rs             Interrupt dispatch, kernel loop, graphical terminal, UI wiring
 ├── crates/aurora-wasm/         Rust-only C ABI build of the shared core
 └── scripts/ and tests/         Rust/WASM/image build and Python verification
 ```
@@ -30,7 +32,7 @@ The shared core is `#![forbid(unsafe_code)]`. Hardware and C-ABI pointer operati
 1. QEMU's Multiboot loader or GRUB loads the Multiboot 1 ELF image at 1 MiB and enters the kernel's 32-bit bootstrap.
 2. The assembly in `boot.rs` saves Multiboot values, creates identity-mapped 2 MiB pages for the first 4 GiB, enables PAE and long mode, loads the GDT, and calls `kmain` in 64-bit mode.
 3. `kmain` initializes COM1, the fixed kernel heap, IDT, legacy PIC, PIT, a small scheduler state, the Bochs/QEMU VBE mode, and the desktop loop.
-4. IRQ0 advances the timer/scheduler. IRQ1 queues PS/2 keyboard scan codes. The UI loop consumes queued input outside the interrupt handler and draws the selected workspace.
+4. IRQ0 advances the timer/scheduler. IRQ1 queues PS/2 keyboard scan codes. The UI loop decodes queued set-1 codes with `aurora::input`, routes keys to the focused workspace, and draws the selected workspace outside the interrupt handler.
 
 This is **not** a complete firmware or bootloader implementation. The kernel currently runs at one privilege level (ring 0); it does not provide a user/kernel boundary, per-process page tables, a syscall ABI, SMP startup, or fault-isolated driver processes. The scheduler and frame allocator in the shared core are not equivalent to a complete virtual-memory subsystem.
 
@@ -39,7 +41,7 @@ This is **not** a complete firmware or bootloader implementation. The kernel cur
 - The interrupt assembly saves a register frame and returns the frame pointer to resume. The timer path switches among ring-0 kernel-thread stacks.
 - The timer handler uses a non-blocking kernel-state lock. The current scheduling path is kept allocation-free; a contended tick is skipped rather than blocking in an interrupt.
 - The bootstrap heap is fixed-size. The allocator wrapper masks interrupts while its lock is held, preventing timer preemption during a heap critical section.
-- The keyboard IRQ only reads the controller byte, writes it to a bounded atomic ring buffer, acknowledges the PIC, and returns. The UI consumes scan codes later.
+- The keyboard IRQ only reads the controller byte, writes it to a bounded atomic ring buffer, acknowledges the PIC, and returns. The UI consumes scan codes later, and the decoder tracks shift, caps lock, releases, and extended keys without allocating in IRQ context.
 - CPU exceptions are reported over serial and halt the system. There is no recovery supervisor or exception isolation yet.
 
 These invariants are important: changes to locking, allocator behavior, timer scheduling, interrupt stack frames, or context switching require focused review and a QEMU boot test. See [`AGENTS.md`](../AGENTS.md).
@@ -62,6 +64,8 @@ HTML bytes
 
 The engine is a deliberately limited passive-document renderer. Its supported CSS/HTML subset and missing features are tested in `os/crates/aurora/tests/engine.rs`; it is not Servo, Gecko, WebKit, or Chromium. The live bare-metal browser view currently displays built-in/local content. The kernel has no NIC or network stack integration, so HTTP parsing in the shared core does not mean live network browsing is available in the image.
 
+The terminal workspace uses the same renderer for its text. Its model lives in `aurora::terminal` (bounded scrollback, line editor, shell-marker translation, escaped HTML) and is unit-tested on the host. `Enter` runs `Os::exec` through a thin kernel adapter and appends the output; `CLEAR` empties the scrollback and `OPEN_PREFIX` becomes readable text instead of a hidden escape sequence. Prompt, command, and output are re-rendered as a local HTML `<pre>` document, so no host terminal or JavaScript is involved. Keys are routed by workspace: `F1`-`F6` work everywhere, digits only switch apps when the terminal is not focused, `Esc` leaves the terminal, and scrolling pauses auto-follow until `End` or the next typed key.
+
 ## WebAssembly boundary
 
 `aurora-wasm` exports a plain C ABI and the shared core without a JavaScript host. The module has no declared host imports in the smoke test. A host calls the `aur_*`, `os_*`, `fs_*`, `url_*`, `http_*`, and `br_*` functions and passes buffers through linear memory. It does not boot the bare-metal kernel or provide browser DOM, network, or persistence capabilities by itself.
@@ -75,7 +79,7 @@ The kernel VFS is in memory and resets on reboot. It is not a disk filesystem. H
 ## Build artifacts
 
 - `os/dist/aurora-kernel.elf`: Multiboot-loadable 32-bit ELF container with x86_64 code.
-- `os/dist/aurora.iso`: BIOS/GRUB ISO image.
+- `os/dist/aurora.iso`: BIOS/GRUB ISO image. `build-iso.sh` accepts only a full-line El Torito boot record; it uses the host `grub-mkrescue -d "$GRUB_MODULE_DIR"` when that works and otherwise assembles the same kernel/config with `grub-mkimage` and `xorriso`. A rootless host can fetch the tools into the ignored `os/.tools/` prefix with `make tools`.
 - `os/dist/aurora.wasm`: shared core compiled to `wasm32-unknown-unknown`.
 
 All three outputs are reproducible build artifacts and ignored by Git. `docs/BOOTING.md` describes how to create and run them.

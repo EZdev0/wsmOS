@@ -2,6 +2,7 @@
 """Execute the Rust WASM C ABI with Wasmtime; this test contains no JavaScript."""
 from __future__ import annotations
 
+import argparse
 import json
 from pathlib import Path
 
@@ -12,11 +13,21 @@ WASM = ROOT / "os" / "target" / "wasm32-unknown-unknown" / "release" / "aurora_w
 
 
 def main() -> int:
-    if not WASM.is_file():
-        raise SystemExit(f"missing {WASM}; build aurora-wasm first")
+    parser = argparse.ArgumentParser(description="Execute the aurora-wasm C ABI with Wasmtime.")
+    parser.add_argument(
+        "--module",
+        type=Path,
+        default=WASM,
+        help="module to test; defaults to the fresh build, pass docs/preview/aurora.wasm for the committed preview",
+    )
+    args = parser.parse_args()
+    wasm_path = args.module if args.module.is_absolute() else (Path.cwd() / args.module)
+    if not wasm_path.is_file():
+        raise SystemExit(f"missing {wasm_path}; build aurora-wasm first")
+    print(f"module: {wasm_path}")
 
     engine = wasmtime.Engine()
-    module = wasmtime.Module.from_file(engine, str(WASM))
+    module = wasmtime.Module.from_file(engine, str(wasm_path))
     if module.imports:
         raise SystemExit(f"unexpected host imports: {[item.module + '.' + item.name for item in module.imports]}")
 

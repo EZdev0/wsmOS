@@ -73,9 +73,11 @@ The prefix must contain `bin/grub-mkimage` and `lib/grub/i386-pc`. The builder a
 
 ## Interactive controls
 
-- `F1` through `F6`: switch between Overview, Browser, Terminal, Files, Monitor, and Render Lab at any time.
-- `1` through `6`: the same switch while the terminal is not focused. Inside the terminal, digits are typed text.
-- Terminal: type a command, `Backspace` edits, `Enter` runs it, `Esc` returns to Overview.
+- `F1` through `F6`: open or focus Overview, Browser, Terminal, Files, Monitor, and Render Lab at any time.
+- `Alt+Tab`: cycle the focused window. `Ctrl+M` minimizes, `Ctrl+W` closes, `Ctrl+Space` maximizes/restores.
+- `Ctrl+K`: open the app launcher; type to filter, `Enter` opens the first match, `Esc` closes it.
+- `Ctrl+T`: cycle the theme accent. `Alt+arrows` move the focused window; `Alt+Shift+arrows` resize it.
+- Terminal: type a command, `Backspace` edits, `Enter` runs it, `Esc` closes the launcher or leaves the terminal.
 - Arrow keys: scroll by a small increment. In the terminal this pauses auto-follow.
 - Page Up / Page Down: scroll by a larger increment. `Home` jumps to the top and `End` resumes follow.
 - QEMU serial input: the COM1 shell remains available (`help`, `ls`, `cat`, `ps`, `free`, `kinfo`, `poweroff`).
@@ -88,7 +90,7 @@ The on-screen terminal is a live input path: IRQ1 fills a bounded scan-code ring
 make wasm
 ```
 
-This builds `os/dist/aurora.wasm` from the Rust C-ABI crate and executes it with Wasmtime via `os/tests/wasm_smoke.py`. The artifact has no JavaScript loader in this repository. To embed it elsewhere, that host must explicitly provide the memory, lifecycle, and UI/network capabilities it wants to expose.
+This builds `os/dist/aurora.wasm` from the Rust C-ABI crate and executes it with Wasmtime via `os/tests/wasm_smoke.py`. The repository's only browser loader is `docs/preview/host.js`, the single-file glue for the published preview; `make preview` copies the module there and re-runs the ABI suite against the copy. Any other host must explicitly provide the memory, lifecycle, and UI/network capabilities it wants to expose.
 
 ## Troubleshooting
 

@@ -1,4 +1,4 @@
-.PHONY: all check fmt-check test clippy wasm kernel tools image-tools qemu-tools image qemu qemu-test qemu-iso verify clean
+.PHONY: all check fmt-check test clippy wasm preview kernel tools image-tools qemu-tools image qemu qemu-test qemu-iso verify clean
 
 CARGO ?= cargo
 PYTHON ?= python3
@@ -25,6 +25,15 @@ clippy:
 wasm:
 	./os/scripts/build-wasm.sh
 	$(PYTHON) os/tests/wasm_smoke.py
+
+# Copy the freshly built module next to the self-contained preview page and
+# prove that the committed module still answers the current C ABI. A byte
+# comparison would fail across compiler versions; the smoke checks are the
+# staleness gate.
+preview: wasm
+	cp os/dist/aurora.wasm docs/preview/aurora.wasm
+	$(PYTHON) os/tests/wasm_smoke.py --module docs/preview/aurora.wasm
+	@printf 'Preview ready: docs/preview/index.html (%s bytes of WebAssembly)\n' "$$(wc -c < docs/preview/aurora.wasm)"
 
 kernel:
 	./os/scripts/build-kernel.sh

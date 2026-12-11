@@ -6,6 +6,8 @@
 *.elf
 *.iso
 *.wasm
+# The only committed module is the self-contained preview host's module.
+!/docs/preview/aurora.wasm
 
 # Python tooling
 __pycache__/

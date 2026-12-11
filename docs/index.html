@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>wsmOS Aurora</title>
+<meta name="description" content="wsmOS Aurora - an experimental Rust-first x86_64 operating system with a software compositor and document renderer.">
+<style>
+  body { margin: 0; background: #070b14; color: #e8efff; font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif; line-height: 1.6; }
+  main { max-width: 760px; margin: 0 auto; padding: 48px 20px; }
+  .logo { width: 24px; height: 24px; border-radius: 8px; background: #c9f57a; box-shadow: inset 0 0 0 5px #070b14; }
+  h1 { font-size: 30px; margin: 16px 0 8px; letter-spacing: 0.04em; }
+  p { color: #b7c5df; }
+  .cards { display: grid; gap: 12px; margin-top: 24px; }
+  a.card { display: block; padding: 18px; border: 1px solid #2b3a55; border-radius: 12px; background: #101a2b; color: #e8efff; text-decoration: none; }
+  a.card:hover { border-color: #c9f57a; }
+  a.card b { color: #c9f57a; display: block; margin-bottom: 4px; }
+  a.card span { color: #93a6c7; font-size: 14px; }
+  footer { color: #93a6c7; font-size: 12px; margin-top: 32px; }
+  a { color: #c9f57a; }
+</style>
+</head>
+<body>
+<main>
+  <div class="logo"></div>
+  <h1>wsmOS Aurora</h1>
+  <p>An experimental, Rust-first x86_64 operating system: a bare-metal kernel, a software compositor, a window manager, a live terminal, and a small HTML/CSS renderer. Proof, not marketing: every screenshot comes from QEMU, and <code>make verify</code> runs the same gate.</p>
+  <div class="cards">
+    <a class="card" href="preview/"><b>Open the WebAssembly preview</b><span>The shared Rust core in your browser: terminal, files, and the Rust document renderer. No network after load.</span></a>
+    <a class="card" href="https://github.com/EZdev0/wsmOS"><b>Repository</b><span>Source, tests, build instructions, and the real kernel screenshots.</span></a>
+    <a class="card" href="https://github.com/EZdev0/wsmOS/blob/main/docs/STATUS.md"><b>Status and evidence</b><span>What works, what is out of scope, and the CI runs that prove it.</span></a>
+    <a class="card" href="https://github.com/EZdev0/wsmOS/blob/main/docs/MERGE.md"><b>Merge record</b><span>What came from the supplied archives, what was ported, and what was dropped.</span></a>
+  </div>
+  <footer>wsmOS Aurora is a hobby prototype, not a secure general-purpose system. Source: GPL-3.0.</footer>
+</main>
+</body>
+</html>

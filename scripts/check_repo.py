@@ -35,13 +35,17 @@ REQUIRED_FILES = (
     ".gitignore",
     ".github/workflows/ci.yml",
     "docs/ARCHITECTURE.md",
+    "docs/AUDIT.md",
     "docs/BOOTING.md",
     "docs/CI.md",
     "docs/ERRORS_AND_FIXES.md",
+    "docs/MERGE.md",
     "docs/REFERENCE_REVIEW.md",
     "docs/ROADMAP.md",
     "docs/STATUS.md",
     "docs/TESTING.md",
+    "docs/index.html",
+    "docs/preview/index.html",
     "os/Cargo.toml",
     "os/crates/aurora/src/desktop.rs",
     "os/crates/aurora-kernel/src/main.rs",
@@ -49,6 +53,8 @@ REQUIRED_FILES = (
     "os/tests/wasm_smoke.py",
 )
 JS_SOURCE_SUFFIXES = {".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx"}
+# Exactly one browser host file is allowed: the WebAssembly preview glue.
+PREVIEW_HOST = "docs/preview/host.js"
 MARKDOWN_LINK = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
 UNPINNED_ACTION = re.compile(r"^[\w.-]+/[\w.-]+@(?:main|master)$")
 
@@ -202,12 +208,48 @@ def check_python_sources(errors: list[str]) -> int:
 def check_language_scope(errors: list[str]) -> int:
     sources = [path for path in files_under(ROOT) if path.suffix.lower() in JS_SOURCE_SUFFIXES]
     for path in sources:
+        if path.relative_to(ROOT).as_posix() == PREVIEW_HOST:
+            continue
         errors.append(f"JavaScript/TypeScript source is outside the Rust-only scope: {path.relative_to(ROOT)}")
     if (ROOT / "package.json").exists():
         errors.append("unexpected package.json at repository root; runtime/build must stay Rust/Python-only")
     if not (ROOT / "os/crates/aurora-wasm/Cargo.toml").is_file():
         errors.append("the host-neutral Rust WebAssembly crate is missing")
     return len(sources)
+
+
+def check_preview_host(errors: list[str]) -> None:
+    """The only inline script allowed in the repository is the preview host.
+
+    It is UI glue over the C ABI, not a second implementation. Keep it in one
+    file, keep the module local, and make no network request after load.
+    """
+    preview = ROOT / "docs/preview/index.html"
+    host = ROOT / PREVIEW_HOST
+    if not preview.is_file():
+        return
+    html = preview.read_text(encoding="utf-8")
+    if html.count("<script") != 1 or not re.search(r'<script src="host\.js(\?v=\d+)?"', html):
+        errors.append("docs/preview/index.html must load exactly one local script tag: host.js?v=N")
+    if host.is_file():
+        script = host.read_text(encoding="utf-8")
+        if "aurora.wasm" not in script:
+            errors.append(f"{PREVIEW_HOST} must load the local aurora.wasm module")
+        for forbidden in ("XMLHttpRequest", "WebSocket", "https://", "http://"):
+            if forbidden in script:
+                errors.append(f"{PREVIEW_HOST} must stay offline; found {forbidden}")
+    for external in re.findall(r"(?:src|href)=[\"'](https?://[^\"']+)", html):
+        if external.endswith(".js") or external.endswith(".css") or external.endswith(".wasm"):
+            errors.append(f"docs/preview/index.html must not load remote assets: {external}")
+    if not (ROOT / "docs/preview/aurora.wasm").is_file():
+        errors.append("docs/preview/aurora.wasm is missing; run `make preview`")
+    others = [
+        path
+        for path in files_under(ROOT)
+        if path.suffix.lower() == ".html" and path != preview and "<script" in path.read_text(encoding="utf-8", errors="ignore")
+    ]
+    for path in others:
+        errors.append(f"inline script outside the preview host: {path.relative_to(ROOT)}")
 
 
 def main() -> int:
@@ -219,6 +261,7 @@ def main() -> int:
     shell_count = check_shell_scripts(errors)
     python_count = check_python_sources(errors)
     js_count = check_language_scope(errors)
+    check_preview_host(errors)
 
     if errors:
         print(f"Repository checks failed ({len(errors)} issue(s)):")

@@ -7,18 +7,19 @@ The checks are layered so shared algorithms, the real WebAssembly ABI, and the b
 | Command | Coverage | Requirements |
 | --- | --- | --- |
 | `make verify` | The complete local gate with the same layers as CI: repository check, `rustfmt`, Clippy, unit/integration tests, WASM smoke, primary image, both boot paths, the ISO guard, and the forced fallback | All requirements below |
-| `python scripts/check_repo.py` | Required docs, Markdown links, TOML, duplicate-free YAML, workflow structure and action pins, bash/Python syntax, and JavaScript/TypeScript source ban | Python 3.11+, PyYAML, bash |
+| `python scripts/check_repo.py` | Required docs, Markdown links, TOML, duplicate-free YAML, workflow structure and action pins, bash/Python syntax, the JavaScript/TypeScript source ban, and the preview-host boundary | Python 3.11+, PyYAML, bash |
 | `make fmt-check` | Whole-workspace `rustfmt --check` | Rust stable with rustfmt |
-| `cargo test --manifest-path os/Cargo.toml -p aurora` | `no_std` core unit tests, terminal model, and HTML/CSS/layout/raster integration tests | Rust stable |
+| `cargo test --manifest-path os/Cargo.toml -p aurora` | `no_std` core unit tests, window manager, launcher ranking, themes, terminal model, shell commands, and HTML/CSS/layout/raster integration tests | Rust stable |
 | `make clippy` | Shared core, WASM target, and kernel target with `-D warnings` | Rust targets installed |
 | `make wasm` | Compiles the Rust module and runs the C ABI smoke suite against the actual `.wasm` | Rust WASM target, Python Wasmtime |
+| `make preview` | Rebuilds the module, copies it to `docs/preview/aurora.wasm`, and runs the 27-check ABI suite against that committed copy | Rust WASM target, Python Wasmtime |
 | `make kernel` | Builds the freestanding kernel ELF image | Rust kernel target, `objcopy` |
 | `make tools` | Extracts GRUB, xorriso, and QEMU under the ignored `os/.tools/` prefix when the host has no root access; exits immediately when the host tools exist | Python 3.11+, network, `dpkg-deb` |
 | `make image` | Builds the GRUB BIOS ISO with `grub-mkrescue -d`, falls back to `grub-mkimage` + `xorriso` when needed, checks the Multiboot image when `grub-file` is present, and rejects an ISO without a full-line El Torito boot record | Kernel tools, GRUB tools, and `xorriso` |
 | `./os/scripts/build-iso.sh --check-iso PATH` | Validates an existing ISO and exits non-zero for a missing or data-only image | `xorriso` |
 | `./os/scripts/test-iso-guard.sh` | Creates a data-only ISO and asserts that `--check-iso` rejects it | `xorriso` |
-| `make qemu-test` | Direct Multiboot boot, COM1 shell, scheduler progress, VFS operations, keyboard IRQ, and framebuffer output | Kernel image, QEMU |
-| `make qemu-iso` | The same smoke checks, booting the generated GRUB ISO | ISO, QEMU |
+| `make qemu-test` | Direct Multiboot boot, COM1 shell, scheduler progress, VFS operations, keyboard IRQ, window manager, launcher, themes, and framebuffer output | Kernel image, QEMU |
+| `make qemu-iso` | The same 48 smoke checks, booting the generated GRUB ISO | ISO, QEMU |
 
 ## One-command gate
 
@@ -34,47 +35,47 @@ and rebuilds the primary image at the end.
 Real output from 11 December 2026 (exit status 0):
 
 ```text
-Repository checks passed: 10 Markdown files, 5 TOML files, 1 YAML workflow/config files, 6 shell scripts, 4 Python files, 0 JavaScript/TypeScript files.
-test result: ok. 78 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+Repository checks passed: 12 Markdown files, 5 TOML files, 1 YAML workflow/config files, 6 shell scripts, 4 Python files, 1 JavaScript/TypeScript files.
+test result: ok. 105 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
 test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
 27 Wasmtime smoke checks passed
-Built .../aurora-kernel.elf (353140 bytes)
+Built .../aurora-kernel.elf (396468 bytes)
 ISO check: El Torito boot record present
-Built .../aurora.iso (3055616 bytes); GRUB path: grub-mkrescue
-35 QEMU boot tests passed (ELF)
-35 QEMU boot tests passed (ISO)
+Built .../aurora.iso (3098624 bytes); GRUB path: grub-mkrescue
+48 QEMU boot tests passed (ELF)
+48 QEMU boot tests passed (ISO)
 ISO guard rejected the data-only image
-Built .../aurora.iso (884736 bytes); GRUB path: grub-mkimage+xorriso
-35 QEMU boot tests passed (ISO)
-Built .../aurora.iso (3055616 bytes); GRUB path: grub-mkrescue
+Built .../aurora.iso (927744 bytes); GRUB path: grub-mkimage+xorriso
+48 QEMU boot tests passed (ISO)
+Built .../aurora.iso (3098624 bytes); GRUB path: grub-mkrescue
 verify: all local gates passed
 ```
 
 The command does not cover physical hardware, mouse input, a network stack,
-persistent storage, UEFI, SMP, or a browser host for the WebAssembly module.
-It runs in QEMU only and does not measure performance or code coverage.
+persistent kernel storage, UEFI, SMP, or performance. It runs in QEMU only and
+does not measure code coverage.
 
 ## What is asserted
 
-- **Core tests** cover URL resolution, HTTP parsing, malformed/hostile HTML and CSS, style/layout behavior, framebuffer clipping and color conversion, desktop viewport/composition, keyboard decoding (shift, caps lock, releases, arrows, function keys), terminal scrollback/input bounds/marker translation/HTML escaping, VFS operations/snapshots, shell behavior, and scheduler accounting.
-- **Wasmtime smoke tests** call exported version, shell, VFS, URL, HTTP, browser-layout, pixel-render, link-hit-test, and history functions. They inspect results from the compiled module rather than a mock or a hand-written WAT substitute.
-- **QEMU tests** read the real serial console, issue shell commands, verify timer ticks and both worker counters advance, exercise the in-memory VFS, inject keyboard events, and compare the document viewport of framebuffer screendumps (the crop comes from the kernel's boot geometry, and the animated backdrop is excluded, so a time-only change cannot fake a workspace switch). They also focus the graphical terminal, type `calc 42` one key at a time, assert the resulting serial log line and UI counter, confirm that the terminal framebuffer changes, and type `open x` to verify the marker is translated rather than hidden. Three typed `help` runs overflow the 64-line scrollback; the test then asserts that the terminal follows the newest lines, that `Page Up` pauses follow, that `Home` reaches the oldest line, and that `End` and typing restore the followed bottom. The same flow can boot either the direct ELF or the GRUB ISO. Add `--evidence-dir docs/images` to write the overflow PNG evidence. `AURORA_FORCE_GRUB_FALLBACK=1 make image` forces the self-contained assembly path; CI builds and boots that image as well as the normal path and runs the data-only guard test.
-- **Repository checks** parse every project TOML and YAML file, reject duplicate YAML keys and invalid workflow structure, require pinned action versions, syntax-check bash and Python files, check local Markdown links/newlines, require core docs, and fail if JavaScript/TypeScript source files or a root Node package appear.
+- **Core tests** cover URL resolution, HTTP parsing, malformed/hostile HTML and CSS, style/layout behavior, framebuffer clipping and color conversion, desktop viewport/composition, keyboard decoding (shift, caps lock, releases, arrows, function keys, Ctrl/Alt/Tab), the window manager (open/focus/close/minimize/maximize/move/resize/clamp/cycle), launcher ranking (including `files` above Terminal), themes (accent, wallpaper, motion, `set`), terminal scrollback/input bounds/history recall/line kill/marker translation/HTML escaping, VFS operations/snapshots, shell completion/`tree`/`stat`/`storage`/`bookmark`/`theme`, and scheduler accounting.
+- **Wasmtime smoke tests** call exported version, shell, VFS, URL, HTTP, browser-layout, pixel-render, link-hit-test, and history functions. They inspect results from the compiled module rather than a mock or a hand-written WAT substitute. `make preview` runs the same suite against the committed `docs/preview/aurora.wasm`, so a stale preview module fails.
+- **QEMU tests** read the real serial console, issue shell commands, verify timer ticks and both worker counters advance, exercise the in-memory VFS, inject keyboard events, and compare framebuffer screendumps (the crop comes from the kernel's boot geometry, and the animated backdrop is excluded, so a time-only change cannot fake an app switch). They focus the terminal, type `calc 42` one key at a time, assert the serial log and UI counter, confirm the terminal pixels change, and type `open x` to verify marker translation. The window-manager block opens every app, checks `windows`/`focusapp`, cycles with `Alt+Tab`, opens and filters the launcher (`Ctrl+K`, `files`, `Enter`), cycles the theme (`Ctrl+T`), minimizes (`Ctrl+M`), and closes (`Ctrl+W`). Shell checks cover `tree /etc`, `stat /etc/hostname`, `theme`, `bookmark`, and `bookmarks`. Three typed `help` runs overflow the 64-line scrollback; the test asserts auto-follow, `Page Up` pause, `Home`, and `End` resume. The same flow boots either the direct ELF or the GRUB ISO. `--session-dir` writes the ordered PNG evidence; `--evidence-dir` writes the terminal scroll frames.
+- **Repository checks** parse every project TOML and YAML file, reject duplicate YAML keys and invalid workflow structure, require pinned action versions, syntax-check bash and Python files, check local Markdown links/newlines, require core docs, fail if JavaScript/TypeScript source files or a root Node package appear outside the one preview host, and verify that `docs/preview/index.html` loads exactly one local `host.js` and the local `aurora.wasm` with no remote asset.
 
 ## Local baseline
 
-On 11 December 2026 `make verify` produced 78 unit and 19 integration tests,
-27 Wasmtime ABI checks, and 35 QEMU checks for each of the direct ELF, primary
+On 11 December 2026 `make verify` produced 105 unit and 19 integration tests,
+27 Wasmtime ABI checks, and 48 QEMU checks for each of the direct ELF, primary
 ISO, and forced fallback ISO paths. The primary ISO was built with
-`GRUB path: grub-mkrescue` at 3,055,616 bytes; the fallback reported
-`grub-mkimage+xorriso` at 884,736 bytes. The same run rejected a data-only ISO
-and restored the primary image. Exact commands and sizes are in
+`GRUB path: grub-mkrescue`; the fallback reported
+`GRUB path: grub-mkimage+xorriso`. The same run rejected a data-only ISO and
+restored the primary image. Exact commands, sizes, and GitHub run ids are in
 [the CI record](CI.md).
 
 ## QEMU screen-session evidence
 
-This command boots the real GRUB ISO and writes eight frames from one run. It
-also runs the full 35-check ISO suite. This is the exact command that produced
+This command boots the real GRUB ISO, writes the ordered frames from one run,
+and runs the full 48-check ISO suite. It is the exact command that produced
 every file in the table.
 
 ```sh
@@ -83,35 +84,49 @@ python3 os/scripts/qemu-test.py --iso --session-dir docs/images/boot-session
 
 | File | What the frame shows |
 | --- | --- |
-| `images/boot-session/boot-01.png` | SeaBIOS 1.16.3 reports `Booting from DVD/CD...` |
-| `images/boot-session/boot-02.png` | First Rust desktop frame; Overview with the live `IP` counter |
+| `images/boot-session/boot-01.png` | SeaBIOS reports `Booting from DVD/CD...` |
+| `images/boot-session/boot-02.png` | First Rust desktop frame; floating Overview window and live `IP` counter |
 | `images/boot-session/boot-03.png` | Later boot frame; the live `IP` counter advanced |
 | `images/boot-session/terminal-command.png` | Graphical terminal after typing `calc 42`; output `42` |
 | `images/boot-session/terminal-overflow.png` | Terminal after three `help` runs; output overflows the viewport |
-| `images/boot-session/workspace-files.png` | Files workspace with the in-memory VFS root |
-| `images/boot-session/workspace-monitor.png` | Monitor workspace with live kernel-thread counters |
-| `images/boot-session/workspace-render-lab.png` | Render Lab with the Rust HTML/CSS layout |
+| `images/boot-session/workspace-files.png` | Files window listing the in-memory VFS and its working directory |
+| `images/boot-session/workspace-monitor.png` | Monitor window with live kernel-thread counters |
+| `images/boot-session/workspace-render-lab.png` | Render Lab window with the Rust HTML/CSS layout |
+| `images/boot-session/desktop-windows.png` | Five cascaded windows with the focused one live and the others as app cards |
+| `images/boot-session/focus-terminal.png` | `Alt+Tab` moved focus to Terminal; its page is now live |
+| `images/boot-session/launcher.png` | `Ctrl+K` launcher with the unfiltered app list |
+| `images/boot-session/launcher-filter.png` | Launcher filtered by `files`; Files is the first result |
+| `images/boot-session/theme-cyan.png` | `Ctrl+T` switched the accent to cyan; Files window is focused |
 
 The frames prove the screen output of this QEMU run. They do not prove input
 latency, physical hardware output, or the behavior of a different QEMU or VGA
 implementation; the serial assertions in the same run cover the state changes.
+The screenshots are regenerated, not hand-edited.
 
-## CI workflow
+## WebAssembly preview evidence
 
-`.github/workflows/ci.yml` has two jobs. **Repository, Rust, and WebAssembly
-verification** runs the repository checks (which include Python and bash
-syntax), `rustfmt --check`, Rust core tests, target-aware Clippy with
-`-D warnings`, and the WebAssembly build plus Wasmtime smoke tests. **QEMU boot
-verification (direct ELF, GRUB ISO, forced fallback)** installs GRUB and QEMU,
-builds the images, boots both primary paths, rejects a generated data-only ISO,
-and builds plus boots the forced `grub-mkimage` + `xorriso` fallback. The `.iso`
-and `.elf` artifacts are uploaded only after both jobs succeed.
+Build and serve the preview:
 
-Clippy runs for the host, WebAssembly, and freestanding kernel targets with `-D warnings`; the baseline is clean under the stable toolchain. CI enforces a full-tree `rustfmt --check`; see `AGENTS.md` before changing that policy.
+```sh
+make preview
+python3 -m http.server 3000 -d docs
+# open http://127.0.0.1:3000/preview/
+```
+
+On 11 December 2026 a Playwright run against that server reported:
+
+- the module loaded at 308,639 bytes and the page note named the shared `no_std` core;
+- `calc (2+3)*4` in the terminal returned `20`;
+- saving `/home/user/note.txt` wrote 28 bytes and the Files list showed `note.txt`;
+- a page reload restored the VFS snapshot (`A saved VFS snapshot from this browser was restored`) and listed `note.txt` plus `welcome.txt`;
+- the Renderer tab painted the `about:features` page (7 distinct colors) with the title `Aurora Render Lab` and the footer `rendered by Rust, not the browser engine`;
+- the page made no request after loading the module (the host has no network code; `check_repo.py` enforces it).
+
+Screenshots: `docs/images/preview-desktop.png` and `docs/images/preview-mobile.png`, taken from that run at 1280x860 and 390x844. They show the preview, not the kernel.
 
 ## Terminal overflow evidence
 
-These images come from the same typed-command sequence in the QEMU suite. The terminal is overflowed with three `help` runs, so the document is much taller than its 513-pixel viewport.
+These images come from the typed-command sequence in the QEMU suite. The terminal is overflowed with three `help` runs, so the document is much taller than its viewport.
 
 ![Terminal follows the newest output at the bottom of the overflow](images/terminal-follow.png)
 
@@ -130,6 +145,21 @@ Regenerate them with:
 ```sh
 python os/scripts/qemu-test.py --evidence-dir docs/images
 ```
+
+## CI workflow
+
+`.github/workflows/ci.yml` has two jobs. **Repository, Rust, and WebAssembly
+verification** runs the repository checks (which include Python and bash
+syntax and the preview boundary), `rustfmt --check`, Rust core tests,
+target-aware Clippy with `-D warnings`, the WebAssembly build, 27 Wasmtime
+checks, the committed preview module's ABI checks, and the WASM artifact
+upload. **QEMU boot verification (direct ELF, GRUB ISO, forced fallback)**
+installs GRUB and QEMU, builds the images, boots both primary paths, rejects a
+generated data-only ISO, and builds plus boots the forced `grub-mkimage` +
+`xorriso` fallback. The `.iso` and `.elf` artifacts are uploaded only after both
+jobs succeed. GitHub Pages serves `docs/` from `main`, including the preview.
+
+Clippy runs for the host, WebAssembly, and freestanding kernel targets with `-D warnings`; the baseline is clean under the stable toolchain. CI enforces a full-tree `rustfmt --check`; see `AGENTS.md` before changing that policy.
 
 ## Reporting results honestly
 

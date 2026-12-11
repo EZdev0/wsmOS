@@ -1,15 +1,19 @@
 # Current status
 
-**Milestone 0.1 - bootable Rust prototype.** Updated 11 December 2026.
+**Milestone 0.2 - merged desktop.** Updated 11 December 2026.
 
 The repository builds a Rust x86_64 kernel, a GRUB BIOS ISO, and a Rust
 WebAssembly C-ABI module. QEMU boots the direct Multiboot ELF, the real
-`grub-mkrescue` ISO, and the forced `grub-mkimage` + `xorriso` fallback.
+`grub-mkrescue` ISO, and the forced `grub-mkimage` + `xorriso` fallback. The
+desktop is now a floating window session with a launcher and themes, and the
+shared core is published as a self-contained WebAssembly preview.
 
 - Repository: <https://github.com/EZdev0/wsmOS>
+- Preview: <https://ezdev0.github.io/wsmOS/preview/>
 - CI: [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)
 - Local checks: [testing matrix](TESTING.md)
 - Boot instructions: [booting](BOOTING.md)
+- Merge evidence: [merge record](MERGE.md), [audit](AUDIT.md)
 - CI evidence and limitations: [CI record](CI.md)
 - Fixed incidents: [error ledger](ERRORS_AND_FIXES.md)
 
@@ -18,27 +22,37 @@ WebAssembly C-ABI module. QEMU boots the direct Multiboot ELF, the real
 ```sh
 make tools     # rootless containers only; no-op when host tools exist
 make image     # real grub-mkrescue path, validated El Torito record
-make qemu-test # direct ELF boot, 35 checks
-make qemu-iso  # GRUB ISO boot, 35 checks
+make qemu-test # direct ELF boot, 48 checks
+make qemu-iso  # GRUB ISO boot, 48 checks
 make verify    # one gate: checks, tests, WASM, both boots, fallback
+make preview   # rebuild docs/preview/aurora.wasm and smoke-test the copy
 ```
 
 ## What the current milestone covers
 
 - Multiboot 1 entry, long mode, IDT, PIC/PIT, PS/2 keyboard, serial, and a
   QEMU/Bochs linear framebuffer.
-- A Rust software compositor, terminal, in-memory VFS, scheduler model, shell,
-  and a bounded HTML/CSS renderer in the shared `no_std` core.
-- 78 host unit tests, 19 host integration tests, 27 Wasmtime ABI checks, and
-  35 QEMU checks for each of the ELF, primary ISO, and fallback ISO paths.
-- `make verify` runs the whole local gate and restores the primary image. A
-  real QEMU screen session is in
-  [the test evidence](TESTING.md#qemu-screen-session-evidence).
-- GitHub Actions: the last verified runs before this change are `main`
-  `48862214000` (commit `a4d8a80`) and `feat/aurora-os` `48859929374`
-  (commit `71c3624`); both are green. Both the
-  verification job and the QEMU boot job passed, including the required real
-  `grub-mkrescue` image and all three boot paths. See [the CI record](CI.md).
+- A Rust software compositor with a floating window manager
+  (`wm.rs`), a ranked app launcher (`apps.rs`), and themes (`theme.rs`).
+- Six reachable applications: Overview, Browser, Terminal, Files, Monitor,
+  Render Lab, all sharing one `Os` state.
+- A terminal with history, line kill, Tab completion, and bounded scrollback;
+  `tree`, `stat`, `storage`, `theme`, `bookmark`, and `bookmarks` shell commands.
+- A bounded HTML/CSS renderer, an in-memory VFS, and a scheduler model in the
+  shared `no_std` core.
+- 105 host unit tests, 19 host integration tests, 27 Wasmtime ABI checks, and
+  48 QEMU checks for each of the ELF, primary ISO, and fallback ISO paths.
+- A self-contained WebAssembly preview with terminal, files, persistence, and
+  the Rust renderer; the committed module is re-tested by CI against the
+  current ABI.
+- `make verify` runs the whole local gate and restores the primary image.
+
+## Evidence
+
+The local gate and the newest GitHub Actions runs are recorded in
+[the CI record](CI.md) with run ids and job ids. The current test and gate
+numbers are in [the testing matrix](TESTING.md). Screenshots under
+`docs/images/` are produced by the commands named in that file.
 
 ## Next milestone
 
@@ -49,5 +63,6 @@ persistent filesystem with power-loss tests. After that, a VirtIO network path.
 
 The kernel is a single-privilege ring-0 prototype. It has no process isolation,
 no persistent disk, no mouse, no NIC or network stack, no UEFI boot, no SMP, and
-no general-purpose browser compatibility. It does not ship a JavaScript runtime
-or a browser host for the WebAssembly module.
+no general-purpose browser compatibility. The preview host is one local script
+that calls the WebAssembly ABI; it is not a JavaScript desktop and does not run
+the kernel.

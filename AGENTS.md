@@ -5,7 +5,8 @@ This repository builds **wsmOS Aurora**, an experimental Rust-first x86_64 opera
 ## Product boundary
 
 - Keep the OS runtime and build/test source Rust-first. Do not add JavaScript or TypeScript sources, a Node package, a React/Next.js shell, or a hidden web-host dependency. Python and shell are allowed for repository checks, build orchestration, and QEMU automation.
-- The `wasm32-unknown-unknown` crate is a host-neutral Rust module with a C ABI. Do not describe it as a complete browser desktop: a web page still needs a host runtime, and none is included here.
+- The single exception is `docs/preview/host.js`: browser glue that calls the WebAssembly C ABI for the published preview page. It must stay one file, make no network request, and hold no OS logic. `scripts/check_repo.py` enforces that boundary; do not add a second script, a bundler, or a package manager.
+- The `wasm32-unknown-unknown` crate is a host-neutral Rust module with a C ABI. The preview proves that shared core in a browser; it is not the bare-metal desktop, and the kernel screenshots are the evidence for the kernel UI.
 - Be precise about what is real. The kernel has one privilege level, a bootstrap identity map, an in-memory VFS, and QEMU/Bochs-oriented hardware support. Do not call the scheduler's tasks isolated user processes, the VFS persistent storage, or the document engine a standards-complete web browser.
 - The GRUB/QEMU loader is an external boot stage. The Rust project owns its kernel entry and long-mode bootstrap, not a firmware/UEFI implementation.
 
@@ -43,6 +44,7 @@ cargo clippy --manifest-path os/Cargo.toml -p aurora --all-targets -- -D warning
 cargo clippy --manifest-path os/Cargo.toml -p aurora-wasm --target wasm32-unknown-unknown -- -D warnings
 cargo clippy --manifest-path os/Cargo.toml -p aurora-kernel --target x86_64-unknown-none -- -D warnings
 make wasm
+make preview    # copies aurora.wasm to docs/preview and smoke-tests it
 make image
 make qemu-test
 make qemu-iso

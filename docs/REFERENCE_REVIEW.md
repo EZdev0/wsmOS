@@ -2,6 +2,8 @@
 
 **Research snapshot:** 11 December 2026. The materials below were reviewed as design input; they are not claims that wsmOS implements the referenced systems' features. No external Rust code was copied from web search results.
 
+**Merge round:** the three archives were re-extracted and reviewed again for the merged desktop. The per-piece decisions and the ported features are in [MERGE.md](MERGE.md); the claim-level check is in [AUDIT.md](AUDIT.md). This file keeps the wider research context.
+
 ## Supplied ZIP archives
 
 The initial checkout contained three ZIP archives. They were extracted into a temporary review area; generated `target/` output was not copied into the product. All 36 archived Markdown files plus the repository's original `README.md` were read. The three raw ZIP bundles are intentionally omitted from the resulting source tree: they are reference inputs, not OS deliverables, and retaining the opaque archives would add redundant material without resolving the imported-source license/attribution question below.
@@ -16,7 +18,7 @@ This archive is a Next.js/React operating-system **simulation**, not a bootable 
 
 Reviewed: `README.md`, `docs/ARCHITECTURE.md`, `docs/TESTING.md`, and `docs/TODO.md`.
 
-This is the selected code seed. Its `os/` subtree already contained a Rust `no_std` core, an x86_64 Multiboot kernel, a software HTML/CSS renderer, a WebAssembly C ABI, and Python QEMU automation. Those Rust crates and the Python QEMU test were extracted into this repository. The seed's Node-only web shell and `.mjs` test/render helpers were deliberately not carried over; the WASM smoke harness is Python/Wasmtime instead. Prebuilt `target/` artifacts were excluded. The desktop compositor and Rust-only workspace integration were added here.
+This is the selected code seed. Its `os/` subtree already contained a Rust `no_std` core, an x86_64 Multiboot kernel, a software HTML/CSS renderer, a WebAssembly C ABI, and Python QEMU automation. Those Rust crates and the Python QEMU test were extracted into this repository. The seed's Node-only web shell and `.mjs` test/render helpers were deliberately not carried over; the WASM smoke harness is Python/Wasmtime instead. Prebuilt `target/` artifacts were excluded. The desktop compositor, window manager, launcher, themes, and Rust-only desktop integration were added here.
 
 The seed README and Cargo manifests say MIT, but the supplied archive had no standalone license file or named copyright notice. Its crate-level `license = "MIT"` declarations are preserved. The repository's pre-existing top-level `LICENSE` is GPL-3.0. Before redistribution, clarify the seed's original attribution and include the complete required MIT notice; do not silently relicense imported files.
 
@@ -24,7 +26,7 @@ The seed README and Cargo manifests say MIT, but the supplied archive had no sta
 
 Reviewed: `README.md`, `docs/ARCHITECTURE.md`, and `docs/SECURITY.md`.
 
-This archive describes AxiomOS, a browser-hosted React/TypeScript environment with a small Rust reference crate, not a bootable OS. Its strongest transferable lessons were to label host capabilities explicitly, distinguish simulated tasks from native processes, validate imported state, and document the security boundary. Its web UI and host JavaScript are not part of this repository.
+This archive describes AxiomOS, a browser-hosted React/TypeScript environment with a small Rust reference crate, not a bootable OS. Its strongest transferable lessons were to label host capabilities explicitly, distinguish simulated tasks from native processes, validate imported state, and document the security boundary. Its web UI is not part of this repository. The repository's own preview host (`docs/preview/host.js`) is a separate, single-file ABI bridge written for this project, not copied from AxiomOS.
 
 ## Selected 2026 project and standards research
 

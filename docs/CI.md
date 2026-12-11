@@ -24,6 +24,10 @@ under the ignored `os/.tools/` prefix by `make tools`.
 | forced fallback build and ISO boot | 48 QEMU checks passed; `GRUB path: grub-mkimage+xorriso`; 935,936 bytes |
 | `make verify` | exit 0; `verify: all local gates passed` |
 
+`make preview-browser` needs Chromium system libraries that this rootless
+container does not have. The CI verification job installs Playwright and
+Chromium and runs the host test on every push; its result is recorded below.
+
 ## GitHub Actions
 
 ### Feature-branch run 48858682289 - success

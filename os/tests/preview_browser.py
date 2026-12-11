@@ -108,6 +108,7 @@ def main() -> int:
             current = status(page)
             check("the desktop starts with seven icons", len(current["icons"]) == 7, current["icons"])
             check("no window is open at start", current["focus"] == -1, current["focus"])
+            initial_editor = current["editorBytes"]
 
             # The shortcut must work before the first pointer click.
             page.keyboard.press("Control+k")
@@ -145,10 +146,24 @@ def main() -> int:
             check("a wallpaper click drops focus", current["focus"] == -1, current["focus"])
             check("typing without focus does not reach the shell", current["input"] == "", current["input"])
 
+            editor = next(icon for icon in current["icons"] if icon["app"] == "Editor")
+            page.mouse.click(editor["x"] + editor["w"] / 2, editor["y"] + editor["h"] / 2)
+            page.wait_for_timeout(250)
+            page.keyboard.type(" browser note")
+            page.wait_for_timeout(700)
+            current = status(page)
+            saved_editor = current["editorBytes"]
+            check(
+                "typing into Editor changes the file",
+                saved_editor > initial_editor,
+                [initial_editor, saved_editor],
+            )
+
             page.reload(wait_until="load")
             ready(page)
             current = status(page)
             check("a reload keeps the chosen theme", current["theme"] == "cyan", current["theme"])
+            check("a reload keeps the editor file", current["editorBytes"] == saved_editor, current["editorBytes"])
             check(
                 "a reload makes no third-party request",
                 all(url.startswith(origin + "/") for url in requests),

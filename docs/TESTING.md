@@ -13,7 +13,7 @@ The checks are layered so shared algorithms, the real WebAssembly ABI, and the b
 | `make clippy` | Shared core, WASM target, and kernel target with `-D warnings` | Rust targets installed |
 | `make wasm` | Compiles the Rust module and runs the C ABI smoke suite against the actual `.wasm` | Rust WASM target, Python Wasmtime |
 | `make preview` | Rebuilds the module, copies it to `docs/preview/aurora.wasm`, and runs the 38-check ABI suite against that committed copy | Rust WASM target, Python Wasmtime |
-| `make preview-browser` | Starts a local server and drives `host.js` in Chromium: first-load `Ctrl+K`, icon click, terminal typing, theme, wallpaper blur, reload, touch drag, and the no-third-party-request check (15 checks). CI runs it; `make verify` does not install a browser | Playwright and Chromium |
+| `make preview-browser` | Starts a local server and drives `host.js` in Chromium: first-load `Ctrl+K`, icon click, terminal typing, theme, wallpaper blur, reload, touch drag, and the no-third-party-request check (17 checks). CI runs it; `make verify` does not install a browser | Playwright and Chromium |
 | `make kernel` | Builds the freestanding kernel ELF image | Rust kernel target, `objcopy` |
 | `make tools` | Extracts GRUB, xorriso, and QEMU under the ignored `os/.tools/` prefix when the host has no root access; exits immediately when the host tools exist | Python 3.11+, network, `dpkg-deb` |
 | `make image` | Builds the GRUB BIOS ISO with `grub-mkrescue -d`, falls back to `grub-mkimage` + `xorriso` when needed, checks the Multiboot image when `grub-file` is present, and rejects an ISO without a full-line El Torito boot record | Kernel tools, GRUB tools, and `xorriso` |
@@ -145,11 +145,17 @@ server reported:
   third-party request (`check_repo.py` enforces the one local script and no
   remote asset).
 
+The final deployment was rechecked after the asset-version fix: the page loaded
+`host.js?v=4`, the module fetch returned 492,637 bytes, `Ctrl+K` opened the
+launcher with no prior click, and the seven icons, clock, dock, windows, shell,
+theme, reload, and touch drag still worked. The screenshots below were captured
+from that deployment in a fresh browser context.
+
 Screenshots, all at the final module:
 
 | File | Viewport | What it shows |
 | --- | --- | --- |
-| `docs/images/preview-desktop.png` | 1400x900 | The desktop with the Terminal window after `ls /` and `calc (2+3)*4` |
+| `docs/images/preview-desktop.png` | 1400x900 | The desktop with the Terminal window after `ls /`, `calc (2+3)*4`, and `theme cyan` |
 | `docs/images/preview-window-drag.png` | 1400x900 | The same window after a title-bar drag |
 | `docs/images/preview-phone.png` | 400x640 | The desktop at phone width: icon grid, clock, window strip, dock |
 

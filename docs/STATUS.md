@@ -42,7 +42,7 @@ make preview-browser # drive the preview host in Chromium (Playwright)
   `tree`, `stat`, `storage`, `theme`, `bookmark`, and `bookmarks` shell commands.
 - A bounded HTML/CSS renderer, an in-memory VFS, and a scheduler model in the
   shared `no_std` core.
-- 120 host unit tests, 19 host integration tests, 38 Wasmtime ABI checks, 15
+- 120 host unit tests, 19 host integration tests, 38 Wasmtime ABI checks, 17
   preview browser checks, and 48 QEMU checks for each of the ELF, primary ISO,
   and fallback ISO paths.
 - A self-contained WebAssembly desktop with wallpaper, icons, a clock, a dock,

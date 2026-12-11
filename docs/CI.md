@@ -68,6 +68,31 @@ its run is visible in the Actions tab.
 - Artifacts: `aurora-wasm-71c3624...` (109,553 bytes) and
   `aurora-images-71c3624...` (2,507,898 bytes).
 
+### Main-branch run 48881649017 - success (merged desktop)
+
+- Repository: <https://github.com/EZdev0/wsmOS>
+- Branch: `main`
+- Commit: `fe8c1e3408d5aba72212011f3ebe95325a0dddff`
+- Event: push; run number 10, attempt 1
+- Conclusion: `success`, completed 2026-12-11 21:46:09 UTC
+- Run: <https://github.com/EZdev0/wsmOS/actions/runs/48881649017>
+- Job `Repository, Rust, and WebAssembly verification` (150324551382):
+  `success`. Repository checks (12 Markdown, 5 TOML, 1 YAML, 6 shell, 4 Python,
+  1 JavaScript file), 105 unit + 19 integration tests, Clippy on three targets,
+  the WebAssembly build, 27 Wasmtime checks, the committed-preview ABI check,
+  and the WASM artifact upload all passed.
+- Job `QEMU boot verification (direct ELF, GRUB ISO, forced fallback)`
+  (150324884360): `success`. The required `grub-mkrescue` image, the direct
+  ELF suite, the GRUB ISO suite, the data-only ISO rejection, the forced
+  `grub-mkimage` + `xorriso` fallback suite, the primary-image restore, and the
+  image upload all passed. Each suite reports 48 checks.
+- Round commits: `721f338` (window manager, launcher, themes, shell), `4da0fbc`
+  (merge record, audit, preview, docs), `83f2792` (distinct desktop frame and
+  refreshed images), `fe8c1e3` (local baseline and Pages limit).
+
+A later documentation-only commit on `main` is checked by the same workflow;
+its run is visible in the Actions tab.
+
 ### Main-branch run 48862214000 - success
 
 - Repository: <https://github.com/EZdev0/wsmOS>

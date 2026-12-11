@@ -1,4 +1,4 @@
-.PHONY: all check fmt-check test clippy wasm kernel tools image-tools qemu-tools image qemu qemu-test qemu-iso clean
+.PHONY: all check fmt-check test clippy wasm kernel tools image-tools qemu-tools image qemu qemu-test qemu-iso verify clean
 
 CARGO ?= cargo
 PYTHON ?= python3
@@ -57,6 +57,12 @@ qemu-test: kernel qemu-tools
 
 qemu-iso: image qemu-tools
 	$(PYTHON) os/scripts/qemu-test.py --iso
+
+# One gate for the complete local check. It requires the real grub-mkrescue
+# path, checks both boot paths, and proves the forced fallback and the
+# data-only ISO guard before restoring the primary image.
+verify:
+	./os/scripts/verify.sh
 
 clean:
 	$(CARGO) clean --manifest-path os/Cargo.toml

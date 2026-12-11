@@ -14,9 +14,9 @@ concurrency:
 
 jobs:
   verify:
-    name: Repository, Rust, WASM, and QEMU checks
+    name: Repository, Rust, and WebAssembly verification
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 25
     env:
       CARGO_TERM_COLOR: always
       PYTHONUNBUFFERED: "1"
@@ -34,26 +34,26 @@ jobs:
       - name: Install repository-check dependencies
         run: python -m pip install -r tools/requirements.txt
 
-      - name: Check repository structure, docs, TOML, YAML, and language scope
+      - name: Check repository structure, docs, TOML, YAML, workflow, shell, Python, and language scope
         run: python scripts/check_repo.py
-
-      - name: Compile Python tooling
-        run: python -m compileall -q scripts os/scripts os/tests
 
       - name: Install Rust toolchain and freestanding targets
         uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
+          components: clippy, rustfmt
           targets: x86_64-unknown-none,wasm32-unknown-unknown
+
+      - name: Check Rust formatting
+        run: cargo fmt --manifest-path os/Cargo.toml --all -- --check
 
       - name: Test no_std Rust core
         run: cargo test --manifest-path os/Cargo.toml -p aurora
 
-      - name: Run Clippy on supported targets
+      - name: Run Clippy on supported targets (warnings are errors)
         run: |
-          cargo clippy --manifest-path os/Cargo.toml -p aurora --all-targets
-          cargo clippy --manifest-path os/Cargo.toml -p aurora-wasm --target wasm32-unknown-unknown
-          cargo clippy --manifest-path os/Cargo.toml -p aurora-kernel --target x86_64-unknown-none
+          cargo clippy --manifest-path os/Cargo.toml -p aurora --all-targets -- -D warnings
+          cargo clippy --manifest-path os/Cargo.toml -p aurora-wasm --target wasm32-unknown-unknown -- -D warnings
+          cargo clippy --manifest-path os/Cargo.toml -p aurora-kernel --target x86_64-unknown-none -- -D warnings
 
       - name: Build WebAssembly module
         run: ./os/scripts/build-wasm.sh
@@ -61,27 +61,79 @@ jobs:
       - name: Execute real WASM ABI with Wasmtime
         run: python os/tests/wasm_smoke.py
 
+      - name: Upload WebAssembly module
+        uses: actions/upload-artifact@v4
+        with:
+          name: aurora-wasm-${{ github.sha }}
+          path: os/dist/aurora.wasm
+          if-no-files-found: error
+          retention-days: 14
+
+  boot:
+    name: QEMU boot verification (direct ELF, GRUB ISO, forced fallback)
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      CARGO_TERM_COLOR: always
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Rust toolchain and freestanding targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+
       - name: Install image and emulator tooling
         run: |
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends binutils grub-common grub-pc-bin qemu-system-x86 xorriso
+          sudo apt-get install --yes --no-install-recommends binutils grub-common grub-pc-bin mtools qemu-system-x86 xorriso
 
-      - name: Build bootable kernel ELF and ISO
+      - name: Report tool versions
+        run: |
+          qemu-system-x86_64 --version
+          grub-mkrescue --version
+          xorriso --version
+
+      - name: Build bootable kernel ELF and GRUB ISO (real grub-mkrescue)
+        env:
+          AURORA_REQUIRE_GRUB_MKRESCUE: "1"
         run: ./os/scripts/build-iso.sh
 
       - name: Boot direct Multiboot kernel in QEMU
-        run: python os/scripts/qemu-test.py
+        run: python3 os/scripts/qemu-test.py
 
       - name: Boot GRUB ISO in QEMU
-        run: python os/scripts/qemu-test.py --iso
+        run: python3 os/scripts/qemu-test.py --iso
 
-      - name: Upload bootable images and WebAssembly module
+      - name: Reject a data-only ISO
+        run: ./os/scripts/test-iso-guard.sh
+
+      - name: Build and boot the self-contained GRUB fallback
+        env:
+          AURORA_FORCE_GRUB_FALLBACK: "1"
+        run: |
+          ./os/scripts/build-iso.sh
+          python3 os/scripts/qemu-test.py --iso
+
+      - name: Restore the primary grub-mkrescue image
+        env:
+          AURORA_REQUIRE_GRUB_MKRESCUE: "1"
+        run: ./os/scripts/build-iso.sh
+
+      - name: Upload bootable images
         uses: actions/upload-artifact@v4
         with:
-          name: wsmos-aurora-${{ github.sha }}
+          name: aurora-images-${{ github.sha }}
           path: |
             os/dist/aurora-kernel.elf
             os/dist/aurora.iso
-            os/dist/aurora.wasm
           if-no-files-found: error
           retention-days: 14

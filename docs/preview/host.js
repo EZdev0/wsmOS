@@ -1,231 +1,284 @@
 "use strict";
-const $ = (id) => document.getElementById(id);
+/*
+ * wsmOS Aurora WebAssembly host.
+ *
+ * The Rust core owns the desktop: wallpaper, icons, clock, window chrome,
+ * app pages, hit-testing, focus, and drag rules. This file has three jobs:
+ * copy the RGBA framebuffer into one canvas, forward pointer/key events,
+ * and persist the VFS and theme in localStorage. It paints no user interface.
+ */
+const canvas = document.getElementById("screen");
+const boot = document.getElementById("boot");
+const context = canvas.getContext("2d", { alpha: false });
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
-let instance = null;
-let exportsRef = null;
-let wasmBytes = 0;
+const VFS_KEY = "wsmo.vfs.v1";
+const THEME_KEY = "wsmo.theme.v1";
+let api = null;
+let dirty = true;
+let lastDraw = 0;
+let lastTheme = "";
+let persistTimer = 0;
+let booted = false;
 
-function memory() { return new Uint8Array(exportsRef.memory.buffer); }
+function memory() {
+  return new Uint8Array(api.memory.buffer);
+}
 
 function writeString(text) {
   const bytes = encoder.encode(text);
-  const ptr = exportsRef.aur_alloc(bytes.length);
-  new Uint8Array(exportsRef.memory.buffer, ptr, bytes.length).set(bytes);
-  return [ptr, bytes.length];
+  const pointer = api.aur_alloc(Math.max(1, bytes.length));
+  new Uint8Array(api.memory.buffer, pointer, bytes.length).set(bytes);
+  return [pointer, bytes.length];
 }
 
 function readResult() {
-  const ptr = exportsRef.result_ptr();
-  const len = exportsRef.result_len();
-  return decoder.decode(new Uint8Array(exportsRef.memory.buffer, ptr, len));
+  const pointer = api.result_ptr();
+  const length = api.result_len();
+  return decoder.decode(new Uint8Array(api.memory.buffer, pointer, length));
 }
 
-function callText(fn, text) {
-  const [ptr, len] = writeString(text);
-  return fn(ptr, len);
+function callString(fn, text) {
+  const [pointer, length] = writeString(text);
+  return fn(pointer, length);
 }
 
-function exec(line) {
-  const [ptr, len] = writeString(line);
-  exportsRef.os_exec(ptr, len);
+function status() {
+  api.desktop_status_json();
   return readResult();
 }
 
-function prompt() {
-  return exportsRef.os_prompt() >= 0 ? readResult() : "user@aurora:/home/user$";
-}
-
-function refreshStats() {
-  try {
-    exportsRef.os_stats_json();
-    const s = JSON.parse(readResult());
-    $("stats").innerHTML = [
-      ["Uptime", s.uptime + " s"],
-      ["Ticks", s.ticks],
-      ["Context switches", s.switches],
-      ["Processes", s.procs.length],
-      ["VFS entries", s.vfsEntries],
-      ["Memory", s.memUsedKib + " / " + s.memTotalKib + " KiB"]
-    ].map(([k, v]) => `<div class="stat"><b>${v}</b>${k}</div>`).join("");
-  } catch (error) {
-    $("stats").innerHTML = "";
-  }
-}
-
-function append(text) {
-  const out = $("out");
-  out.textContent += text;
-  out.scrollTop = out.scrollHeight;
-}
-
-function runCommand(line) {
-  if (!line.trim()) return;
-  append(prompt() + " " + line + "\n");
-  const output = exec(line);
-  if (output) append(output.endsWith("\n") ? output : output + "\n");
-  $("prompt").textContent = prompt();
-  persist();
-  refreshStats();
-}
-
-function bootTerminal() {
-  append("wsmOS Aurora " + readResultAfter(exportsRef.aur_version) + " - Rust core in WebAssembly\n");
-  append("This is the shared no_std core, not the x86_64 kernel.\n\n");
-  runCommand("uname -a");
-  runCommand("help");
-  $("prompt").textContent = prompt();
-}
-
-function readResultAfter(fn) {
-  fn();
+function themeState() {
+  api.desktop_theme_state();
   return readResult();
 }
 
-function setTab(name) {
-  document.querySelectorAll("nav button").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.tab === name)));
-  document.querySelectorAll("section").forEach((s) => s.classList.toggle("active", s.id === name));
-  if (name === "files") listPath(currentPath);
-  if (name === "render") renderPage(currentPage);
-  if (name === "about") refreshStats();
+function clockText() {
+  const now = new Date();
+  return String(now.getHours()).padStart(2, "0") + ":" + String(now.getMinutes()).padStart(2, "0");
 }
 
-let currentPath = "/";
-let currentPage = "home";
-let scroll = 0;
+function logicalSize() {
+  const width = Math.max(280, Math.floor(document.documentElement.clientWidth || window.innerWidth));
+  const height = Math.max(240, Math.floor(document.documentElement.clientHeight || window.innerHeight));
+  return [width, height];
+}
 
-function listPath(path) {
-  const [ptr, len] = writeString(path);
-  const rc = exportsRef.fs_list(ptr, len);
-  if (rc < 0) { $("fileview").textContent = "Cannot list " + path; return; }
-  const entries = JSON.parse(readResult());
-  currentPath = path;
-  $("path").textContent = path;
-  const list = $("list");
-  list.innerHTML = "";
-  entries.sort((a, b) => (b.dir - a.dir) || a.name.localeCompare(b.name));
-  for (const entry of entries) {
-    const row = document.createElement("div");
-    row.className = "row";
-    row.innerHTML = `<span class="kind">${entry.dir ? "dir" : "file"}</span><span>${entry.name}</span><span class="size">${entry.dir ? "" : entry.size + " B"}</span>`;
-    row.onclick = () => {
-      const next = (path === "/" ? "" : path) + "/" + entry.name;
-      if (entry.dir) listPath(next);
-      else readFile(next);
-    };
-    list.appendChild(row);
+function resize() {
+  const [width, height] = logicalSize();
+  if (canvas.width !== width || canvas.height !== height) {
+    canvas.width = width;
+    canvas.height = height;
   }
-  if (!entries.length) list.innerHTML = '<div class="row"><span class="kind">empty</span><span>No entries.</span></div>';
+  if (api) {
+    api.desktop_resize(width, height);
+    dirty = true;
+  }
 }
 
-function readFile(path) {
-  const [ptr, len] = writeString(path);
-  const rc = exportsRef.fs_read(ptr, len);
-  if (rc < 0) { $("fileview").textContent = "Cannot read " + path; return; }
-  $("fileview").textContent = readResult();
+function draw(now) {
+  if (!api) return;
+  api.desktop_clock(...writeString(clockText()));
+  const pointer = api.desktop_render();
+  const width = api.desktop_width();
+  const height = api.desktop_height();
+  if (canvas.width !== width || canvas.height !== height) {
+    canvas.width = width;
+    canvas.height = height;
+  }
+  const pixels = new Uint8ClampedArray(api.memory.buffer, pointer, width * height * 4);
+  context.putImageData(new ImageData(pixels, width, height), 0, 0);
+  const theme = themeState();
+  if (theme !== lastTheme) {
+    lastTheme = theme;
+    try {
+      localStorage.setItem(THEME_KEY, theme);
+    } catch (error) {
+      /* Storage can be disabled; the desktop still runs. */
+    }
+  }
+  if (!booted) {
+    booted = true;
+    boot.classList.add("gone");
+  }
+  lastDraw = now;
+}
+
+function schedule() {
+  requestAnimationFrame(function tick(now) {
+    // A drag or a key marks the frame dirty. The clock repaints twice a second
+    // so the wallpaper animation and time stay current without a busy loop.
+    if (dirty || now - lastDraw > 500) {
+      draw(now);
+      dirty = false;
+    }
+    requestAnimationFrame(tick);
+  });
+}
+
+function pointer(kind, event) {
+  if (!api) return;
+  const rect = canvas.getBoundingClientRect();
+  const width = api.desktop_width();
+  const height = api.desktop_height();
+  const x = Math.round((event.clientX - rect.left) * (width / Math.max(1, rect.width)));
+  const y = Math.round((event.clientY - rect.top) * (height / Math.max(1, rect.height)));
+  if (api.desktop_pointer(kind, x, y) !== 0 || kind === 0) dirty = true;
+  if (kind === 2) persistSoon();
+}
+
+function persistSoon() {
+  clearTimeout(persistTimer);
+  persistTimer = setTimeout(persist, 300);
 }
 
 function persist() {
   try {
-    const len = exportsRef.fs_snapshot();
-    const ptr = exportsRef.result_ptr();
-    const bytes = new Uint8Array(exportsRef.memory.buffer, ptr, len);
+    const length = api.fs_snapshot();
+    const pointer = api.result_ptr();
+    const bytes = new Uint8Array(api.memory.buffer, pointer, length);
     let binary = "";
-    for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i]);
-    localStorage.setItem("wsmo.vfs.v1", btoa(binary));
-    $("saved").textContent = "VFS saved in this browser (" + len + " bytes)";
+    for (let i = 0; i < bytes.length; i += 4096) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 4096));
+    }
+    localStorage.setItem(VFS_KEY, btoa(binary));
   } catch (error) {
-    $("saved").textContent = "Local storage is unavailable.";
+    /* Storage can be disabled; files stay in memory for this session. */
   }
 }
 
-function restore() {
+function restoreFiles() {
   try {
-    const saved = localStorage.getItem("wsmo.vfs.v1");
+    const saved = localStorage.getItem(VFS_KEY);
     if (!saved) return false;
     const binary = atob(saved);
     const bytes = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-    const ptr = exportsRef.aur_alloc(bytes.length);
-    new Uint8Array(exportsRef.memory.buffer, ptr, bytes.length).set(bytes);
-    return exportsRef.fs_restore(ptr, bytes.length) === 0;
+    const pointer = api.aur_alloc(Math.max(1, bytes.length));
+    new Uint8Array(api.memory.buffer, pointer, bytes.length).set(bytes);
+    return api.fs_restore(pointer, bytes.length) === 0;
   } catch (error) {
     return false;
   }
 }
 
-function renderPage(name) {
-  currentPage = name;
-  const builtin = callText(exportsRef.br_builtin, name);
-  if (builtin < 0) return;
-  const html = readResult();
-  const id = exportsRef.br_new();
-  const [up, ul] = writeString("about:" + name);
-  const [hp, hl] = writeString(html);
-  if (exportsRef.br_load_html(id, up, ul, hp, hl) !== 0) return;
-  const width = 720;
-  const height = 460;
-  exportsRef.br_layout(id, width);
-  const ptr = exportsRef.br_render(id, width, height, scroll);
-  const rgba = new Uint8ClampedArray(exportsRef.memory.buffer.slice(ptr, ptr + width * height * 4));
-  const context = $("canvas").getContext("2d");
-  context.putImageData(new ImageData(rgba, width, height), 0, 0);
-  exportsRef.br_title(id);
-  $("docinfo").textContent = readResult() + " - " + width + "x" + height + ", scroll " + scroll + " - rendered by Rust, not the browser engine";
-  exportsRef.br_free(id);
+function restoreTheme() {
+  try {
+    const saved = localStorage.getItem(THEME_KEY);
+    if (saved) callString(api.desktop_apply_theme, saved);
+  } catch (error) {
+    /* Ignore a bad stored value. */
+  }
+}
+
+function keyEvent(event) {
+  if (!api) return;
+  const mod = event.ctrlKey || event.metaKey;
+  const alt = event.altKey;
+  const shift = event.shiftKey;
+  let named = "";
+  let character = 0;
+  if (event.key.length === 1) {
+    // Ctrl/Alt combinations are shortcuts, not text. A plain space is text.
+    if (mod || (alt && event.key !== " ")) {
+      named = event.key;
+    } else {
+      character = event.key.codePointAt(0);
+      if (event.key === " ") named = " ";
+    }
+  } else {
+    named = event.key;
+  }
+  // The desktop owns these keys; keep the page from scrolling or tabbing.
+  const reserved = [
+    "Tab", "Escape", "Enter", "Backspace", "ArrowUp", "ArrowDown", "ArrowLeft",
+    "ArrowRight", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10",
+    "PageUp", "PageDown", "Home", "End", " "
+  ];
+  if (reserved.includes(event.key) || mod || alt) {
+    // F5 and Ctrl+R stay available so a reload can prove persistence.
+    if (event.key !== "F5" && !(mod && !shift && event.key.toLowerCase() === "r")) {
+      event.preventDefault();
+    }
+  }
+  const [pointer, length] = writeString(named);
+  const handled = api.desktop_key(pointer, length, character, mod ? 1 : 0, alt ? 1 : 0, shift ? 1 : 0);
+  if (handled !== 0) {
+    dirty = true;
+    persistSoon();
+  }
+}
+
+function installInput() {
+  canvas.addEventListener("pointerdown", function (event) {
+    event.preventDefault();
+    canvas.focus({ preventScroll: true });
+    try {
+      canvas.setPointerCapture(event.pointerId);
+    } catch (error) {
+      /* Older engines may not support capture; dragging still reports moves. */
+    }
+    pointer(0, event);
+  });
+  canvas.addEventListener("pointermove", function (event) {
+    if (event.buttons || event.pointerType === "touch") pointer(1, event);
+  });
+  canvas.addEventListener("pointerup", function (event) {
+    pointer(2, event);
+  });
+  canvas.addEventListener("pointercancel", function (event) {
+    pointer(2, event);
+  });
+  canvas.addEventListener("wheel", function (event) {
+    event.preventDefault();
+    if (api.desktop_wheel(event.deltaY > 0 ? 72 : -72) !== 0) dirty = true;
+  }, { passive: false });
+  canvas.addEventListener("keydown", keyEvent);
+  canvas.addEventListener("contextmenu", function (event) {
+    event.preventDefault();
+  });
+  window.addEventListener("resize", resize);
+  window.addEventListener("orientationchange", resize);
+  window.addEventListener("pagehide", persist);
+  document.addEventListener("visibilitychange", function () {
+    if (document.visibilityState === "hidden") persist();
+  });
+  window.addEventListener("focus", function () {
+    canvas.focus({ preventScroll: true });
+  });
 }
 
 async function start() {
   try {
+    resize();
     const response = await fetch("aurora.wasm");
-    const bytes = await response.arrayBuffer();
-    wasmBytes = bytes.byteLength;
-    const module = await WebAssembly.instantiate(bytes, {});
-    instance = module.instance;
-    exportsRef = instance.exports;
-    $("note").innerHTML = "The Rust module is running (" + wasmBytes.toLocaleString() + " bytes). This is the shared <code>no_std</code> core, not the x86_64 kernel. It loads only its own files and makes no third-party request.";
-    const restored = restore();
-    if (restored) {
-      $("note").textContent += " A saved VFS snapshot from this browser was restored.";
+    if (!response.ok) throw new Error("HTTP " + response.status);
+    const module = await WebAssembly.instantiate(await response.arrayBuffer(), {});
+    api = module.instance.exports;
+    for (const name of ["desktop_init", "desktop_render", "desktop_pointer", "desktop_key", "desktop_status_json"]) {
+      if (typeof api[name] !== "function") throw new Error("the module is missing " + name + "; run make preview");
     }
-    bootTerminal();
-    listPath("/home/user");
-    renderPage("home");
-    refreshStats();
-    setInterval(() => { exportsRef.os_tick(1); refreshStats(); }, 1000);
+    api.desktop_init(canvas.width, canvas.height);
+    restoreFiles();
+    restoreTheme();
+    api.os_tick(50);
+    installInput();
+    schedule();
   } catch (error) {
-    $("note").innerHTML = '<span class="err">The WebAssembly module did not load: ' + error + '. Build it with <code>make preview</code> and serve this folder over HTTP.</span>';
+    boot.textContent = "The desktop did not start: " + error.message +
+      ". Build it with make preview and serve this folder over HTTP.";
+    boot.style.color = "#ff9acb";
   }
 }
 
-document.querySelectorAll("nav button").forEach((b) => b.onclick = () => setTab(b.dataset.tab));
-document.querySelectorAll("[data-cmd]").forEach((b) => b.onclick = () => runCommand(b.dataset.cmd));
-document.querySelectorAll("[data-page]").forEach((b) => b.onclick = () => { scroll = 0; renderPage(b.dataset.page); });
-$("form").onsubmit = (event) => {
-  event.preventDefault();
-  const line = $("cmd").value;
-  $("cmd").value = "";
-  runCommand(line);
-};
-$("up").onclick = () => {
-  if (currentPath === "/") return;
-  const parts = currentPath.split("/").filter(Boolean);
-  parts.pop();
-  listPath("/" + parts.join("/"));
-};
-$("home").onclick = () => listPath("/home/user");
-$("save").onclick = () => {
-  const [ptr, len] = writeString("/home/user/note.txt");
-  const text = $("editor").value + "\n";
-  const [dp, dl] = writeString(text);
-  if (exportsRef.fs_write(ptr, len, dp, dl) === 0) {
-    $("saved").textContent = "Saved /home/user/note.txt";
-    persist();
-    listPath(currentPath);
-  } else {
-    $("saved").textContent = "Cannot write /home/user/note.txt";
+// Read-only hook for automated browser checks; it does not render anything.
+window.__wsmo = {
+  status: function () {
+    return status();
+  },
+  ready: function () {
+    return !!api;
   }
 };
-$("scrollup").onclick = () => { scroll = Math.max(0, scroll - 160); renderPage(currentPage); };
-$("scrolldown").onclick = () => { scroll += 160; renderPage(currentPage); };
+
 start();

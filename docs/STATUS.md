@@ -30,9 +30,10 @@ make qemu-iso  # GRUB ISO boot, 35 checks
   and a bounded HTML/CSS renderer in the shared `no_std` core.
 - 78 host unit tests, 19 host integration tests, 27 Wasmtime ABI checks, and
   35 QEMU checks for each of the ELF, primary ISO, and fallback ISO paths.
-- GitHub Actions: run `48858682289` on `feat/aurora-os` is green. Both the
-  verification job and the QEMU boot job passed, including the required real
-  `grub-mkrescue` image and all three boot paths. See [the CI record](CI.md).
+- GitHub Actions: feature run `48858682289` (commit `b5b7e29`) and `main`
+  run `48861055685` (commit `71c3624`) are green. Both the verification job
+  and the QEMU boot job passed, including the required real `grub-mkrescue`
+  image and all three boot paths. See [the CI record](CI.md).
 
 ## Next milestone
 

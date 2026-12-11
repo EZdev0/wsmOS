@@ -46,3 +46,22 @@ artifact uploads passed.
 This record names the code commit that introduced the CI split. A later
 documentation-only commit on the same branch is checked by the same workflow;
 its run is visible in the Actions tab.
+
+### Main-branch run 48861055685 - success
+
+- Repository: <https://github.com/EZdev0/wsmOS>
+- Branch: `main`
+- Commit: `71c3624fb0c2350ee16423ec3a0f0a5f634c0d65`, fast-forward from
+  `b81b6cccb082a033dec9d652beaf6812c80a7db3`
+- Event: push; run number 6, attempt 1
+- Conclusion: `success`, completed 2026-12-11 19:47:08 UTC
+- Run: <https://github.com/EZdev0/wsmOS/actions/runs/48861055685>
+- Job `Repository, Rust, and WebAssembly verification` (150251753167):
+  `success`, completed 19:43:31 UTC. All repository, Rust, Clippy, and WASM
+  steps passed.
+- Job `QEMU boot verification (direct ELF, GRUB ISO, forced fallback)`
+  (150252365074): `success`, completed 19:47:07 UTC. The required
+  `grub-mkrescue` build, all three boot paths, the data-only ISO rejection,
+  and the image upload passed.
+- Artifacts: `aurora-wasm-71c3624...` (109,553 bytes) and
+  `aurora-images-71c3624...` (2,507,898 bytes).

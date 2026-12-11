@@ -7,37 +7,49 @@ use core::fmt;
 
 #[inline]
 pub fn outb(port: u16, v: u8) {
-    unsafe { asm!("out dx, al", in("dx") port, in("al") v, options(nomem, nostack, preserves_flags)) }
+    unsafe {
+        asm!("out dx, al", in("dx") port, in("al") v, options(nomem, nostack, preserves_flags))
+    }
 }
 
 #[inline]
 pub fn inb(port: u16) -> u8 {
     let v: u8;
-    unsafe { asm!("in al, dx", out("al") v, in("dx") port, options(nomem, nostack, preserves_flags)) }
+    unsafe {
+        asm!("in al, dx", out("al") v, in("dx") port, options(nomem, nostack, preserves_flags))
+    }
     v
 }
 
 #[inline]
 pub fn outw(port: u16, v: u16) {
-    unsafe { asm!("out dx, ax", in("dx") port, in("ax") v, options(nomem, nostack, preserves_flags)) }
+    unsafe {
+        asm!("out dx, ax", in("dx") port, in("ax") v, options(nomem, nostack, preserves_flags))
+    }
 }
 
 #[inline]
 pub fn inw(port: u16) -> u16 {
     let v: u16;
-    unsafe { asm!("in ax, dx", out("ax") v, in("dx") port, options(nomem, nostack, preserves_flags)) }
+    unsafe {
+        asm!("in ax, dx", out("ax") v, in("dx") port, options(nomem, nostack, preserves_flags))
+    }
     v
 }
 
 #[inline]
 pub fn outl(port: u16, v: u32) {
-    unsafe { asm!("out dx, eax", in("dx") port, in("eax") v, options(nomem, nostack, preserves_flags)) }
+    unsafe {
+        asm!("out dx, eax", in("dx") port, in("eax") v, options(nomem, nostack, preserves_flags))
+    }
 }
 
 #[inline]
 pub fn inl(port: u16) -> u32 {
     let v: u32;
-    unsafe { asm!("in eax, dx", out("eax") v, in("dx") port, options(nomem, nostack, preserves_flags)) }
+    unsafe {
+        asm!("in eax, dx", out("eax") v, in("dx") port, options(nomem, nostack, preserves_flags))
+    }
     v
 }
 
@@ -167,7 +179,15 @@ pub struct IdtEntry {
 }
 
 impl IdtEntry {
-    const MISSING: IdtEntry = IdtEntry { off_lo: 0, sel: 0, ist: 0, attr: 0, off_mid: 0, off_hi: 0, zero: 0 };
+    const MISSING: IdtEntry = IdtEntry {
+        off_lo: 0,
+        sel: 0,
+        ist: 0,
+        attr: 0,
+        off_mid: 0,
+        off_hi: 0,
+        zero: 0,
+    };
     fn new(handler: u64) -> Self {
         IdtEntry {
             off_lo: handler as u16,
@@ -200,7 +220,10 @@ pub fn idt_init() {
         for (i, h) in table.iter().enumerate() {
             idt[i] = IdtEntry::new(*h);
         }
-        let ptr = IdtPtr { limit: (core::mem::size_of::<[IdtEntry; 256]>() - 1) as u16, base: idt.as_ptr() as u64 };
+        let ptr = IdtPtr {
+            limit: (core::mem::size_of::<[IdtEntry; 256]>() - 1) as u16,
+            base: idt.as_ptr() as u64,
+        };
         asm!("lidt [{}]", in(reg) &ptr, options(readonly, nostack, preserves_flags));
     }
 }
@@ -236,7 +259,11 @@ pub struct Frame {
 // -------------------------------------------------------------------- PCI
 
 pub fn pci_read32(bus: u8, dev: u8, func: u8, off: u8) -> u32 {
-    let addr = 0x8000_0000u32 | ((bus as u32) << 16) | ((dev as u32) << 11) | ((func as u32) << 8) | (off as u32 & 0xFC);
+    let addr = 0x8000_0000u32
+        | ((bus as u32) << 16)
+        | ((dev as u32) << 11)
+        | ((func as u32) << 8)
+        | (off as u32 & 0xFC);
     outl(0xCF8, addr);
     inl(0xCFC)
 }
@@ -296,7 +323,11 @@ pub fn display_init(width: u16, height: u16) -> Option<Display> {
     vbe_write(2, height);
     vbe_write(3, 32);
     vbe_write(4, 0x41); // enabled + linear framebuffer
-    Some(Display { lfb: bar0 as usize as *mut u32, width: width as i32, height: height as i32 })
+    Some(Display {
+        lfb: bar0 as usize as *mut u32,
+        width: width as i32,
+        height: height as i32,
+    })
 }
 
 impl Display {

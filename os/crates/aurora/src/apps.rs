@@ -145,6 +145,30 @@ mod tests {
     }
 
     #[test]
+    fn identity_surfaces_agree_across_the_app_stack() {
+        // One manifest, several lookup surfaces. A wrong digit, scancode, or
+        // dock label must fail here instead of surfacing as a UI mismatch.
+        for (index, app) in DesktopApp::DOCK.iter().copied().enumerate() {
+            let number = (index + 1) as u8;
+            assert_eq!(shortcut(app), number);
+            assert_eq!(DesktopApp::from_function(number), Some(app));
+            let digit = char::from_digit(u32::from(number), 10).unwrap();
+            assert_eq!(DesktopApp::from_digit(digit), Some(app));
+            assert_eq!(DesktopApp::from_scancode(0x02 + index as u8), Some(app));
+            assert!(app.dock_label().starts_with(&alloc::format!("{number} ")));
+            assert!(!app.title().is_empty());
+            assert!(!app.address().is_empty());
+            for other in DesktopApp::DOCK {
+                if other != app {
+                    assert_ne!(app.title(), other.title());
+                    assert_ne!(app.address(), other.address());
+                    assert_ne!(app.dock_label(), other.dock_label());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn empty_query_lists_every_app() {
         assert_eq!(launch_filter("").len(), 6);
         assert_eq!(launch_filter("   ").len(), 6);

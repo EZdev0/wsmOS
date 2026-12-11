@@ -37,10 +37,6 @@ impl Window {
     pub fn content_rect(&self) -> Rect {
         crate::desktop::content_rect(self.rect)
     }
-
-    pub fn title(&self) -> &'static str {
-        self.app.title()
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -101,16 +97,8 @@ impl WindowManager {
         self.focused().map(|w| w.app)
     }
 
-    pub fn is_open(&self, app: DesktopApp) -> bool {
-        self.windows.iter().any(|w| w.app == app)
-    }
-
     pub fn count(&self) -> usize {
         self.windows.len()
-    }
-
-    pub fn visible_count(&self) -> usize {
-        self.windows.iter().filter(|w| !w.minimized).count()
     }
 
     /// Open an app, or focus its existing window. Returns the window id.

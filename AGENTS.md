@@ -6,13 +6,14 @@ This repository builds **wsmOS Aurora**, an experimental Rust-first x86_64 opera
 
 - Keep the OS runtime and build/test source Rust-first. Do not add JavaScript or TypeScript sources, a Node package, a React/Next.js shell, or a hidden web-host dependency. Python and shell are allowed for repository checks, build orchestration, and QEMU automation.
 - The single exception is `docs/preview/host.js`: browser glue that calls the WebAssembly C ABI for the published preview page. It must stay one file, make no network request, and hold no OS logic. `scripts/check_repo.py` enforces that boundary; do not add a second script, a bundler, or a package manager.
-- The `wasm32-unknown-unknown` crate is a host-neutral Rust module with a C ABI. The preview proves that shared core in a browser; it is not the bare-metal desktop, and the kernel screenshots are the evidence for the kernel UI.
+- The `wasm32-unknown-unknown` crate is a host-neutral Rust module with a C ABI. The preview runs the shared desktop session (compositor, window manager, apps, shell) in a browser; the host only copies the framebuffer and forwards input. It does not boot the kernel, and the kernel screenshots remain the evidence for the hardware path.
 - Be precise about what is real. The kernel has one privilege level, a bootstrap identity map, an in-memory VFS, and QEMU/Bochs-oriented hardware support. Do not call the scheduler's tasks isolated user processes, the VFS persistent storage, or the document engine a standards-complete web browser.
 - The GRUB/QEMU loader is an external boot stage. The Rust project owns its kernel entry and long-mode bootstrap, not a firmware/UEFI implementation.
 
 ## Architecture map
 
 - `os/crates/aurora/` is the `no_std + alloc` shared core. It owns the URL/HTTP, HTML/CSS, layout, raster, desktop compositor, keyboard decoding, terminal model, VFS, scheduler model, and shell logic. Preserve `#![forbid(unsafe_code)]` in this crate.
+- `os/crates/aurora/src/desktop_session.rs` owns the interactive session shared by the browser target: window input, app pages, and the one `Os`. Keep UI painting in Rust; do not add HTML chrome, a second desktop, or host-side app drawing.
 - `os/crates/aurora-kernel/` owns the x86_64 kernel. `boot.rs` contains the Multiboot/long-mode assembly; `arch.rs` is the port-I/O, interrupt, timer, PCI, serial, and Bochs-VBE boundary; `main.rs` owns the kernel loop, graphical terminal, and hardware-backed UI integration.
 - `os/crates/aurora-wasm/` exports the shared core through a raw C ABI. Treat every pointer and length as an ABI boundary; validate inputs where practical and keep the host interface minimal.
 - `os/scripts/` contains build and QEMU tooling. `build-iso.sh` supports both the host `grub-mkrescue` path and a self-contained `grub-mkimage` + `xorriso` fallback; every image must pass its El Torito guard. `fetch-tools.sh` extracts a rootless GRUB/xorriso/QEMU prefix under the ignored `os/.tools/`. `os/tests/wasm_smoke.py` executes the compiled module with Wasmtime.

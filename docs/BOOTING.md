@@ -90,7 +90,7 @@ The on-screen terminal is a live input path: IRQ1 fills a bounded scan-code ring
 make wasm
 ```
 
-This builds `os/dist/aurora.wasm` from the Rust C-ABI crate and executes it with Wasmtime via `os/tests/wasm_smoke.py`. The repository's only browser loader is `docs/preview/host.js`, the single-file glue for the published preview; `make preview` copies the module there and re-runs the ABI suite against the copy. Any other host must explicitly provide the memory, lifecycle, and UI/network capabilities it wants to expose.
+This builds `os/dist/aurora.wasm` from the Rust C-ABI crate and executes it with Wasmtime via `os/tests/wasm_smoke.py`. The repository's only browser loader is `docs/preview/host.js`, the single-file glue for the published preview. It copies the Rust desktop framebuffer into one canvas and forwards pointer and key events; it paints no UI of its own. `make preview` copies the module there and re-runs the ABI suite against the copy. Any other host must explicitly provide the memory, lifecycle, and UI/network capabilities it wants to expose.
 
 ## Troubleshooting
 

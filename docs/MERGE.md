@@ -72,8 +72,8 @@ The shell and the desktop share the same `Os`. A command typed in the terminal c
 | Terminal behavior | Bounded input, history recall, Ctrl+U, Tab completion, scrolling | Unit tests in `terminal.rs` and `shell.rs` (completion); QEMU terminal command/overflow checks |
 | Bookmarks and page history | `bookmark`/`bookmarks`, bookmark strip in the Browser page, existing back/forward | Unit tests in `shell.rs`; browser render tests |
 | Keyboard shortcuts | F1-F6 apps, Alt+Tab cycle, Ctrl+K launcher, Ctrl+T theme, Ctrl+M minimize, Ctrl+W close, Ctrl+Space maximize, Alt+arrows move/resize | `input.rs` tests; QEMU shortcut checks |
-| WebAssembly app host | The AOT `aurora-wasm` module with the C ABI is now hosted by `docs/preview/` (terminal, files, renderer) | 27 Wasmtime smoke checks, including against the committed preview module; browser run recorded in [TESTING.md](TESTING.md) |
-| Persistence | Preview uses `fs_snapshot`/`fs_restore` and `localStorage`; kernel VFS stays in-memory | Wasmtime snapshot/restore checks; browser reload check recorded in [TESTING.md](TESTING.md) |
+| WebAssembly app host | The AOT `aurora-wasm` module exposes the same compositor, window manager, theme, shell, and VFS as a desktop session. `docs/preview/` copies its framebuffer into one canvas and forwards pointer and key events | 38 Wasmtime ABI checks, including against the committed preview module; browser run recorded in [TESTING.md](TESTING.md) |
+| Persistence | Preview uses one shared `Os`: `fs_snapshot`/`fs_restore` save the VFS and the theme in `localStorage`; kernel VFS stays in-memory | Wasmtime snapshot/restore and editor-reload checks; browser reload check recorded in [TESTING.md](TESTING.md) |
 
 ## Not merged, on purpose
 

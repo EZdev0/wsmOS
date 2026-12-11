@@ -3,6 +3,57 @@
 Each entry records a real failure, its root cause, the fix, and the check that
 proves the fix. Dates are Europe/Berlin.
 
+## 2026-12-11 - The published preview opened as a tabbed terminal demo, not a desktop
+
+**Symptom.** `https://ezdev0.github.io/wsmOS/preview/` showed a page with
+`Terminal`, `Files`, `Renderer`, and `About` tabs and no wallpaper, icons, dock,
+or windows, although the Rust core already had a window manager and desktop.
+The owner reported "wo ist der Desktop, es sollte ein ganzer Desktop sein, kein
+Schauspiel, mit Apps und allem".
+
+**Root cause.** The page host had been built as its own small HTML UI around
+the shell and renderer ABI. It never called the desktop compositor or window
+manager, so the browser showed a different product from the kernel.
+
+**Fix.** The shared core gained `desktop_session.rs`, which owns one `Os`, the
+window manager, the desktop renderer, app pages, pointer/key routing, and the
+clock. `aurora-wasm` exports it as `desktop_*`. `docs/preview/index.html` is one
+canvas plus a boot note, and `host.js` only copies the RGBA framebuffer with
+`putImageData` and forwards pointer/key events. Seven manifest apps are
+reachable from icons, the dock, the launcher, and keyboard shortcuts.
+
+**Verification.** `make preview` builds and runs 38 Wasmtime checks including
+session start, icon tap, shell `calc`, theme change, wallpaper blur, 400/1400 px
+containment, and editor restore. Playwright on the page opened all seven apps,
+dragged/resized/minimized/maximized/closed windows, used Alt+Tab, changed the
+theme with `theme cyan`, kept a note across reload, and moved a window by touch
+at 400 px. The page makes no third-party request.
+
+**Prevention.** The browser UI must be the Rust desktop session; the host may
+only transfer pixels and input. `docs/TESTING.md` now records the browser flow,
+and `AGENTS.md` states the rule.
+
+## 2026-12-11 - A second `Os` in the browser lost the editor text on reload
+
+**Symptom.** The editor showed the typed note, but after a reload the note was
+shorter than the text on screen, and a Wasmtime restore test found the editor
+buffer still empty after `fs_restore`.
+
+**Root cause.** `aurora-wasm` had two `Os` instances: the desktop session kept
+its own, while `fs_*` and the editor path used a separate static one. The host
+saved one VFS and the session edited the other.
+
+**Fix.** The module now owns exactly one session `Os`; `fs_restore` feeds that
+same VFS and calls `DesktopSession::reload_editor`, so the open editor page is
+rebuilt from the restored file.
+
+**Verification.** The 38-check suite covers snapshot/restore into the editor
+buffer; Playwright reloaded the page and found the cyan theme and the 111-byte
+note. `os/crates/aurora-wasm/src/lib.rs` no longer has a second static `Os`.
+
+**Prevention.** Keep one state owner per module. A browser snapshot test must
+read the state through the UI path, not only through the ABI that wrote it.
+
 ## 2026-12-11 - A renamed counter shadowed the `windows` field and failed Ctrl+W
 
 **Symptom.** The ELF QEMU suite failed at `Ctrl+W closes a window` with

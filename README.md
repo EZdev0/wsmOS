@@ -18,12 +18,12 @@ The kernel, desktop compositor, window manager, launcher, themes, browser/docume
 - IDT, legacy PIC remapping, PIT timer, serial console, PS/2 keyboard IRQ, and QEMU/Bochs VBE linear framebuffer.
 - Timer-driven ring-0 kernel-thread switching in QEMU.
 - A small `no_std + alloc` Rust core: URL and HTTP parsing, HTML tree building, CSS parsing/cascade, block/inline/list/table layout, bitmap text, software rasterization, an in-memory VFS, and shell commands.
-- A Rust desktop compositor with a moving integer-only aurora backdrop, a top bar, a window strip, a dock, and six applications: Overview, Browser, Terminal, Files, Monitor, Render Lab.
+- A Rust desktop compositor with a moving integer-only aurora backdrop, a top bar, a window strip, a dock, desktop icons, and ten applications: Overview, Browser, Terminal, Files, Monitor, Render Lab, Editor, Settings, Calculator, Documents.
 - A floating window manager: open, focus, z-order, minimize, close, maximize/restore, keyboard move, keyboard resize, and Alt+Tab cycling, with bounds clamping.
 - A searchable app launcher (`Ctrl+K`) with ranked matches, a theme system (four accents, three wallpapers, motion toggle), and keyboard shortcuts.
 - A live terminal with history recall, line kill, Tab completion, and bounded scrollback, running the same shell as the serial console.
 - A Rust WebAssembly C-ABI build, executed by the Python smoke harness through Wasmtime.
-- A self-contained WebAssembly preview page (`docs/preview/`) with a terminal, the real VFS, browser-local persistence, and the Rust document renderer.
+- A self-contained WebAssembly desktop preview (`docs/preview/`) that runs the same compositor, window manager, theme, shell, and VFS; the host only copies pixels and forwards input.
 - Unit/integration tests, Python repository/YAML checks, a bootable GRUB ISO build, and direct ELF/ISO QEMU boot tests in CI.
 
 ## Quick start
@@ -58,15 +58,15 @@ qemu-system-x86_64 -cdrom os/dist/aurora.iso -m 128 -serial stdio
 
 ## Preview in a browser
 
-The shared Rust core also runs as WebAssembly. Open `docs/preview/index.html` through any static HTTP server (for example `python3 -m http.server -d docs`). The intended public URLs are `https://ezdev0.github.io/wsmOS/preview/` and `https://ezdev0.github.io/wsmOS/`; enabling them needs a public repository or a plan with Pages for private repositories, see [status](docs/STATUS.md#preview-hosting).
+The shared Rust core also runs as WebAssembly. Open `docs/preview/index.html` through any static HTTP server (for example `python3 -m http.server -d docs`). GitHub Pages publishes it from `main` + `/docs` at `https://ezdev0.github.io/wsmOS/preview/`; the site entry is `https://ezdev0.github.io/wsmOS/`.
 
-The preview is one HTML file, one local script, and one local `.wasm` file. It loads only those three files from its own origin and makes no third-party request. Its terminal, files, and document renderer are the same Rust code as the kernel; its VFS snapshot lives in your browser's `localStorage`. It is **not** the bare-metal desktop: only QEMU screenshots show the kernel UI.
+The preview is one HTML file, one local script, and one local `.wasm` file. It loads only those three files from its own origin and makes no third-party request. The page opens as a desktop: wallpaper, seven desktop icons, a taskbar with a clock, a dock, and floating windows for Terminal, Files, Editor, Settings, Monitor, Calculator, and Documents. The Rust core paints every pixel and handles every click and key; `host.js` only copies the RGBA framebuffer into one canvas and forwards pointer and key events. Its VFS snapshot and theme live in your browser's `localStorage`. The same compositor, window manager, theme, shell, and VFS run in the kernel; the kernel adds its hardware paths.
 
 See [keyboard controls and boot diagnostics](docs/BOOTING.md) and the [test matrix](docs/TESTING.md).
 
 ## Windows and controls
 
-`F1`-`F6` open or focus an app window. The desktop is a floating window stack over one framebuffer; the focused window renders live page pixels, background windows show a labelled app card.
+`F1`-`F6` open or focus an app window in the kernel. The desktop is a floating window stack over one framebuffer; the focused window renders live page pixels, background windows show a labelled app card. In the browser preview, click a desktop icon or a dock slot, open the APPS launcher, or use the shortcuts shown in the top bar; the pointer drags, resizes, minimizes, maximizes, and closes windows.
 
 | Key | Action |
 | --- | --- |

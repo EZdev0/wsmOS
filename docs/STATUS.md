@@ -34,17 +34,18 @@ make preview   # rebuild docs/preview/aurora.wasm and smoke-test the copy
   QEMU/Bochs linear framebuffer.
 - A Rust software compositor with a floating window manager
   (`wm.rs`), a ranked app launcher (`apps.rs`), and themes (`theme.rs`).
-- Six reachable applications: Overview, Browser, Terminal, Files, Monitor,
-  Render Lab, all sharing one `Os` state.
+- Ten reachable applications: Overview, Browser, Terminal, Files, Monitor,
+  Render Lab, Editor, Settings, Calculator, Documents, all sharing one `Os`
+  state. Seven of them have desktop icons; the dock keeps the original six.
 - A terminal with history, line kill, Tab completion, and bounded scrollback;
   `tree`, `stat`, `storage`, `theme`, `bookmark`, and `bookmarks` shell commands.
 - A bounded HTML/CSS renderer, an in-memory VFS, and a scheduler model in the
   shared `no_std` core.
-- 106 host unit tests, 19 host integration tests, 27 Wasmtime ABI checks, and
+- 120 host unit tests, 19 host integration tests, 38 Wasmtime ABI checks, and
   48 QEMU checks for each of the ELF, primary ISO, and fallback ISO paths.
-- A self-contained WebAssembly preview with terminal, files, persistence, and
-  the Rust renderer; the committed module is re-tested by CI against the
-  current ABI.
+- A self-contained WebAssembly desktop with wallpaper, icons, a clock, a dock,
+  floating windows, seven usable apps, persistence, pointer and touch input;
+  the committed module is re-tested by CI against the current ABI.
 - `make verify` runs the whole local gate and restores the primary image.
 
 ## Evidence
@@ -56,29 +57,22 @@ numbers are in [the testing matrix](TESTING.md). Screenshots under
 
 ## Preview hosting
 
-The self-contained preview is committed under `docs/preview/` and works when
-served from the repository. GitHub Pages is **not enabled**: the integration
-returned `Your current plan does not support GitHub Pages for this repository.`
-The repository is private and the organization plan does not include Pages for
-private repositories. To publish it:
-
-1. GitHub -> repository **Settings** -> **General** -> **Danger Zone** ->
-   **Change repository visibility** -> **Public** (or upgrade the organization
-   plan to one with private Pages).
-2. **Settings** -> **Pages** -> **Build and deployment** -> Source
-   **Deploy from a branch** -> branch `main`, folder `/docs` -> **Save**.
-
-The site entry is `docs/index.html`; the preview is `docs/preview/index.html`.
+The repository is public and GitHub Pages serves the site from `main` plus
+`/docs`. The live pages are `https://ezdev0.github.io/wsmOS/` and
+`https://ezdev0.github.io/wsmOS/preview/`. The site entry is `docs/index.html`;
+the preview is `docs/preview/index.html`. If the repository becomes private
+again, Pages stops unless the plan includes private Pages.
 
 ## Next milestone
 
-Add pointer input (mouse focus and window selection), then a block device and a
-persistent filesystem with power-loss tests. After that, a VirtIO network path.
+Add pointer input to the bare-metal kernel (the browser session already has
+pointer and touch input), then a block device and a persistent filesystem with
+power-loss tests. After that, a VirtIO network path.
 
 ## Out of scope
 
 The kernel is a single-privilege ring-0 prototype. It has no process isolation,
-no persistent disk, no mouse, no NIC or network stack, no UEFI boot, no SMP, and
-no general-purpose browser compatibility. The preview host is one local script
-that calls the WebAssembly ABI; it is not a JavaScript desktop and does not run
-the kernel.
+no persistent disk, no PS/2 mouse driver, no NIC or network stack, no UEFI
+boot, no SMP, and no general-purpose browser compatibility. The preview host is
+one local script that copies the Rust framebuffer and forwards input; it is not
+a JavaScript desktop and does not run the kernel.

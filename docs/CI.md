@@ -13,10 +13,10 @@ under the ignored `os/.tools/` prefix by `make tools`.
 | --- | --- |
 | `python3 scripts/check_repo.py` | passed: 12 Markdown, 5 TOML, 1 YAML, 6 shell, 4 Python, 1 JavaScript/TypeScript file (the preview host) |
 | `make fmt-check` | passed |
-| `cargo test --manifest-path os/Cargo.toml -p aurora` | 106 unit + 19 integration tests passed |
+| `cargo test --manifest-path os/Cargo.toml -p aurora` | 120 unit + 19 integration tests passed |
 | `make clippy` | passed for host, wasm32, and x86_64-unknown-none with `-D warnings` |
-| `make wasm` | 27 Wasmtime smoke checks passed |
-| `make preview` | module copied to `docs/preview/aurora.wasm`; 27 ABI checks passed against the committed copy |
+| `make wasm` | 38 Wasmtime smoke checks passed |
+| `make preview` | module copied to `docs/preview/aurora.wasm`; 38 ABI checks passed against the committed copy |
 | `make image` | `GRUB path: grub-mkrescue`; El Torito record present; 3,098,624 bytes |
 | `./os/scripts/test-iso-guard.sh` | data-only ISO rejected |
 | `make qemu-test` | 48 QEMU checks passed (direct ELF) |

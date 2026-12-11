@@ -333,7 +333,7 @@ try:
     out = cmd("kinfo")
     check("window manager keeps every opened app", field(out, "windows") >= 5, out)
     check("window manager reports the focused app", field(out, "focusapp") == 5, out)
-    save_png(args.session_dir, "desktop-windows", d)
+    save_png(args.session_dir, "desktop-windows", shot("desktop-windows.ppm"))
 
     monitor("sendkey alt-tab"); time.sleep(0.9); refresh_viewport()
     out_tab = cmd("kinfo")

@@ -229,12 +229,18 @@ def check_preview_host(errors: list[str]) -> None:
     if not preview.is_file():
         return
     html = preview.read_text(encoding="utf-8")
-    if html.count("<script") != 1 or not re.search(r'<script src="host\.js(\?v=\d+)?"', html):
+    script_tag = re.search(r'<script src="host\.js\?v=(\d+)"', html)
+    if html.count("<script") != 1 or not script_tag:
         errors.append("docs/preview/index.html must load exactly one local script tag: host.js?v=N")
     if host.is_file():
         script = host.read_text(encoding="utf-8")
-        if "aurora.wasm" not in script:
-            errors.append(f"{PREVIEW_HOST} must load the local aurora.wasm module")
+        if "aurora.wasm?v=" not in script:
+            errors.append(f"{PREVIEW_HOST} must load the local aurora.wasm module with a version query")
+        asset = re.search(r'ASSET_VERSION = "(\d+)"', script)
+        if not asset:
+            errors.append(f"{PREVIEW_HOST} must define ASSET_VERSION")
+        elif script_tag and asset.group(1) != script_tag.group(1):
+            errors.append("host.js?v=N and ASSET_VERSION must name the same version")
         for forbidden in ("XMLHttpRequest", "WebSocket", "https://", "http://"):
             if forbidden in script:
                 errors.append(f"{PREVIEW_HOST} must stay offline; found {forbidden}")

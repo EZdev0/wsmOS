@@ -1,4 +1,4 @@
-.PHONY: all check fmt-check test clippy wasm preview kernel tools image-tools qemu-tools image qemu qemu-test qemu-iso verify clean
+.PHONY: all check fmt-check test clippy wasm preview preview-browser kernel tools image-tools qemu-tools image qemu qemu-test qemu-iso verify clean
 
 CARGO ?= cargo
 PYTHON ?= python3
@@ -34,6 +34,12 @@ preview: wasm
 	cp os/dist/aurora.wasm docs/preview/aurora.wasm
 	$(PYTHON) os/tests/wasm_smoke.py --module docs/preview/aurora.wasm
 	@printf 'Preview ready: docs/preview/index.html (%s bytes of WebAssembly)\n' "$$(wc -c < docs/preview/aurora.wasm)"
+
+# Host-level browser proof. This needs Playwright and Chromium:
+#   python3 -m pip install -r tools/requirements-browser.txt
+#   python3 -m playwright install chromium
+preview-browser: preview
+	$(PYTHON) os/tests/preview_browser.py
 
 kernel:
 	./os/scripts/build-kernel.sh

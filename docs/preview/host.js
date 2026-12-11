@@ -23,10 +23,6 @@ let persistTimer = 0;
 let booted = false;
 let started = false;
 
-function memory() {
-  return new Uint8Array(api.memory.buffer);
-}
-
 function writeString(text) {
   const bytes = encoder.encode(text);
   const pointer = api.aur_alloc(Math.max(1, bytes.length));
@@ -235,7 +231,9 @@ function installInput() {
     event.preventDefault();
     if (api.desktop_wheel(event.deltaY > 0 ? 72 : -72) !== 0) dirty = true;
   }, { passive: false });
-  canvas.addEventListener("keydown", keyEvent);
+  // Listen on the document so Ctrl+K and Alt+Tab work before the first click.
+  // The Rust session still rejects text unless a window has focus.
+  window.addEventListener("keydown", keyEvent);
   canvas.addEventListener("contextmenu", function (event) {
     event.preventDefault();
   });
@@ -268,6 +266,7 @@ async function start() {
     restoreTheme();
     api.os_tick(50);
     installInput();
+    canvas.focus({ preventScroll: true });
     schedule();
   } catch (error) {
     api = null;

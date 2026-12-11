@@ -64,6 +64,14 @@ jobs:
       - name: Prove the committed preview module answers the current ABI
         run: python os/tests/wasm_smoke.py --module docs/preview/aurora.wasm
 
+      - name: Install the preview browser test dependencies
+        run: |
+          python -m pip install -r tools/requirements-browser.txt
+          python -m playwright install --with-deps chromium
+
+      - name: Test the browser host input path
+        run: make preview-browser
+
       - name: Upload WebAssembly module
         uses: actions/upload-artifact@v4
         with:

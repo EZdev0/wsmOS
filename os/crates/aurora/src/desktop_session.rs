@@ -6,8 +6,8 @@
 //! A host supplies pointer/key events and copies the RGBA framebuffer; it does
 //! not paint window chrome, icons, text, or page content.
 //!
-//! The focused window owns the one live page surface, exactly like the kernel
-//! compositor. Other windows paint their chrome and a labelled app card.
+//! Every open app keeps its own page surface, so unfocused windows keep their
+//! content. The session routes input and paints through the shared compositor.
 
 use crate::apps;
 use crate::browser::Page;
@@ -131,7 +131,6 @@ pub struct DesktopSession {
     pub clock: String,
     pub launcher: bool,
     query: String,
-    status: String,
     editor: String,
     editor_status: String,
     calc: Calculator,
@@ -174,7 +173,6 @@ impl DesktopSession {
             clock: String::from("--:--"),
             launcher: false,
             query: String::new(),
-            status: String::from("ready"),
             editor,
             editor_status: String::new(),
             calc: Calculator::default(),
@@ -235,7 +233,6 @@ impl DesktopSession {
         }
         self.scroll = 0;
         self.dirty = true;
-        self.status = format!("{} opened", apps::entry(app).name);
     }
 
     pub fn focus(&mut self, id: u32) -> bool {
@@ -375,7 +372,6 @@ impl DesktopSession {
 
         // The wallpaper takes focus away and closes the launcher.
         self.wm.blur();
-        self.status = String::from("desktop");
         true
     }
 
@@ -496,7 +492,6 @@ impl DesktopSession {
             }
             return;
         }
-        self.status = format!("link: {}", href);
         self.dirty = true;
     }
 
@@ -523,16 +518,12 @@ impl DesktopSession {
             return;
         }
         if let Some(name) = action.strip_prefix("accent/") {
-            if self.os.theme.set(name) {
-                self.status = self.os.theme.describe();
-            }
+            self.os.theme.set(name);
             self.dirty = true;
             return;
         }
         if let Some(name) = action.strip_prefix("wallpaper/") {
-            if self.os.theme.set(name) {
-                self.status = self.os.theme.describe();
-            }
+            self.os.theme.set(name);
             self.dirty = true;
             return;
         }
@@ -717,7 +708,6 @@ impl DesktopSession {
                 if let Some(command) = self.terminal.submit(&prompt) {
                     let output = self.os.exec(&command);
                     self.terminal.finish(&output);
-                    self.status = format!("$ {}", command);
                 }
             }
             "Backspace" => self.terminal.backspace(),

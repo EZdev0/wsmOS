@@ -1,4 +1,4 @@
-.PHONY: all check test clippy wasm kernel image qemu qemu-test qemu-iso clean
+.PHONY: all check fmt-check test clippy wasm kernel tools image-tools qemu-tools image qemu qemu-test qemu-iso clean
 
 CARGO ?= cargo
 PYTHON ?= python3
@@ -8,6 +8,9 @@ all: check test wasm kernel
 check:
 	$(PYTHON) scripts/check_repo.py
 
+fmt-check:
+	$(CARGO) fmt --manifest-path os/Cargo.toml --all -- --check
+
 # Host unit and integration tests for the no_std core crate.
 test:
 	$(CARGO) test --manifest-path os/Cargo.toml -p aurora
@@ -15,9 +18,9 @@ test:
 # Keep clippy target-aware: the kernel and WASM crate only compile for their
 # respective freestanding targets, while the shared core is host-testable.
 clippy:
-	$(CARGO) clippy --manifest-path os/Cargo.toml -p aurora --all-targets
-	$(CARGO) clippy --manifest-path os/Cargo.toml -p aurora-wasm --target wasm32-unknown-unknown
-	$(CARGO) clippy --manifest-path os/Cargo.toml -p aurora-kernel --target x86_64-unknown-none
+	$(CARGO) clippy --manifest-path os/Cargo.toml -p aurora --all-targets -- -D warnings
+	$(CARGO) clippy --manifest-path os/Cargo.toml -p aurora-wasm --target wasm32-unknown-unknown -- -D warnings
+	$(CARGO) clippy --manifest-path os/Cargo.toml -p aurora-kernel --target x86_64-unknown-none -- -D warnings
 
 wasm:
 	./os/scripts/build-wasm.sh
@@ -26,16 +29,33 @@ wasm:
 kernel:
 	./os/scripts/build-kernel.sh
 
-image:
+# Rootless development fallback: extract GRUB, xorriso, and QEMU into os/.tools
+# when the host has no sudo. The fetcher exits immediately when the host tools
+# are already installed, so this is safe on CI and normal developer machines.
+tools:
+	./os/scripts/fetch-tools.sh --mode all
+
+image-tools:
+	./os/scripts/fetch-tools.sh --mode image
+
+qemu-tools:
+	./os/scripts/fetch-tools.sh --mode qemu
+
+image: image-tools
 	./os/scripts/build-iso.sh
 
-qemu: kernel
-	qemu-system-x86_64 -kernel os/dist/aurora-kernel.elf -m 128 -serial stdio
+qemu: kernel qemu-tools
+	@if [ -f os/.tools/env.sh ]; then \
+	  . os/.tools/env.sh; \
+	  exec qemu-system-x86_64 -L "$$AURORA_TOOLS_ROOT/usr/share/qemu" -kernel os/dist/aurora-kernel.elf -m 128 -serial stdio; \
+	else \
+	  exec qemu-system-x86_64 -kernel os/dist/aurora-kernel.elf -m 128 -serial stdio; \
+	fi
 
-qemu-test: kernel
+qemu-test: kernel qemu-tools
 	$(PYTHON) os/scripts/qemu-test.py
 
-qemu-iso: image
+qemu-iso: image qemu-tools
 	$(PYTHON) os/scripts/qemu-test.py --iso
 
 clean:

@@ -1,24 +1,48 @@
 #!/usr/bin/env python3
 """Boot the real Aurora kernel in QEMU and verify it end to end.
 
-Checks: boot log, serial shell, scheduler (real context switches), PS/2 keyboard IRQs,
-framebuffer output (screendumps differ between pages) and ACPI power off.
+Checks: boot log and viewport geometry, serial shell, scheduler (real context
+switches), PS/2 keyboard IRQs, the typed graphical terminal (including shell
+marker translation), document-viewport changes per workspace, and ACPI power off.
 """
 import argparse
 import os
+import re
 import select
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
 import time
+import zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 KERNEL = os.path.join(ROOT, "dist", "aurora-kernel.elf")
 ISO = os.path.join(ROOT, "dist", "aurora.iso")
+TOOLS = os.path.join(ROOT, ".tools", "root")
+
+# Use the rootless workspace prefix when the host has no QEMU. CI installs
+# qemu-system-x86 with apt, so this branch is for the workshop container.
+QEMU = "qemu-system-x86_64"
+QEMU_DATA_ARGS = []
+local_qemu = os.path.join(TOOLS, "usr", "bin", QEMU)
+if shutil.which(QEMU) is None and os.path.isfile(local_qemu):
+    QEMU = local_qemu
+    QEMU_DATA_ARGS = ["-L", os.path.join(TOOLS, "usr", "share", "qemu")]
+    os.environ["PATH"] = os.path.join(TOOLS, "usr", "bin") + os.pathsep + os.environ.get("PATH", "")
+    libdirs = [
+        os.path.join(TOOLS, "usr", "lib", "x86_64-linux-gnu"),
+        os.path.join(TOOLS, "lib", "x86_64-linux-gnu"),
+    ]
+    os.environ["LD_LIBRARY_PATH"] = os.pathsep.join(libdirs + [os.environ.get("LD_LIBRARY_PATH", "")])
+    os.environ["QEMU_MODULE_DIR"] = os.path.join(TOOLS, "usr", "lib", "x86_64-linux-gnu", "qemu")
+# Filled from the kernel's boot log; never copied from the compositor source.
+VIEWPORT = (0, 0, 0, 0)
 parser = argparse.ArgumentParser(description="Boot and exercise the wsmOS Aurora kernel in QEMU")
 parser.add_argument("--iso", action="store_true", help="boot dist/aurora.iso through GRUB instead of direct Multiboot loading")
+parser.add_argument("--evidence-dir", help="write selected PNG evidence images to this directory")
 args = parser.parse_args()
 artifact = ISO if args.iso else KERNEL
 if not os.path.isfile(artifact):
@@ -28,7 +52,7 @@ mon_path = os.path.join(tmp, "mon.sock")
 boot_args = ["-cdrom", ISO, "-boot", "d"] if args.iso else ["-kernel", KERNEL]
 
 qemu = subprocess.Popen(
-    ["qemu-system-x86_64", *boot_args, "-m", "128", "-display", "none",
+    [QEMU, *QEMU_DATA_ARGS, *boot_args, "-m", "128", "-display", "none", "-nic", "none",
      "-serial", "stdio", "-monitor", f"unix:{mon_path},server,nowait", "-no-reboot"],
     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
@@ -44,6 +68,14 @@ def wait_for(text, timeout=20):
     while time.time() < end:
         pump()
         if text.encode() in buf:
+            return True
+    return False
+
+def wait_for_count(text, count, timeout=20):
+    end = time.time() + timeout
+    while time.time() < end:
+        pump()
+        if buf.count(text.encode()) >= count:
             return True
     return False
 
@@ -63,10 +95,56 @@ def monitor(text):
     s = socket.socket(socket.AF_UNIX); s.connect(mon_path)
     time.sleep(0.2); s.send(text.encode() + b"\n"); time.sleep(0.6); s.close()
 
+KEYS = {" ": "spc", "\n": "ret"}
+
+def type_text(text):
+    for ch in text:
+        key = KEYS.get(ch, ch.lower())
+        monitor(f"sendkey {key}")
+
 def shot(name):
     p = os.path.join(tmp, name)
     monitor(f"screendump {p}")
     return open(p, "rb").read()
+
+def ppm_to_png(data):
+    """Convert QEMU's binary P6 screendump to a small RGB PNG without Pillow."""
+    parts = data.split(b"\n", 3)
+    if len(parts) != 4 or parts[0] != b"P6":
+        raise ValueError("unexpected screendump format")
+    width, height = map(int, parts[1].split())
+    pixels = parts[3]
+    if len(pixels) < width * height * 3:
+        raise ValueError("short screendump pixel data")
+    raw = b"".join(b"\x00" + pixels[y * width * 3:(y + 1) * width * 3] for y in range(height))
+
+    def chunk(kind, payload):
+        return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", zlib.crc32(kind + payload) & 0xFFFFFFFF)
+
+    return (b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw, 6))
+            + chunk(b"IEND", b""))
+
+def save_evidence(name, data):
+    if not args.evidence_dir:
+        return
+    os.makedirs(args.evidence_dir, exist_ok=True)
+    with open(os.path.join(args.evidence_dir, name + ".png"), "wb") as image:
+        image.write(ppm_to_png(data))
+
+def screen_content(data):
+    """Return only the document viewport, so backdrop animation cannot fake a UI change.
+
+    The crop comes from the geometry the kernel logs at boot, not from a copy of
+    the compositor constants in this test.
+    """
+    parts = data.split(b"\n", 3)
+    width, _height = map(int, parts[1].split())
+    pixels = parts[3]
+    left, top, right, bottom = VIEWPORT
+    rows = [pixels[(y * width + left) * 3:(y * width + right) * 3] for y in range(top, bottom)]
+    return b"".join(rows)
 
 passed = 0
 def check(name, cond, info=""):
@@ -81,6 +159,10 @@ try:
     text = buf.decode(errors="replace")
     for marker in ["heap ready", "IDT, PIC, PIT ready", "framebuffer 1024x768"]:
         check(f"boot log: {marker}", marker in text)
+    geometry = re.search(rb"viewport (\d+)x(\d+)\+(\d+)\+(\d+)", buf)
+    check("boot log: viewport geometry", geometry is not None)
+    vw, vh, vx, vy = map(int, geometry.groups())
+    VIEWPORT = (vx, vy, vx + vw, vy + vh)
     wait_for("aurora> ")
 
     out = cmd("calc (2+3)*4")
@@ -105,22 +187,112 @@ try:
     out = cmd("spawn job 2 30"); out = cmd("free")
     check("frame allocator reports memory", "Frames:" in out, out)
 
+    # The on-screen terminal is a second, independent path into the same shell:
+    # PS/2 IRQ -> Rust scancode decoder -> kernel UI state -> Os::exec.
+    monitor("sendkey 3"); time.sleep(1.0)
+    check("workspace shortcut focuses the terminal", wait_for("[ui] workspace=SYSTEM TERMINAL", timeout=5))
+    terminal_before = shot("terminal.ppm")
+    type_text("calc 42")
+    monitor("sendkey ret")
+    check("graphical terminal runs a typed shell command", wait_for("[ui] user@aurora:/home/user$ calc 42 => 42", timeout=10))
+    out = cmd("kinfo")
+    check("graphical terminal command counter advances", field(out, "ui_cmds") == 1, out)
+    terminal_after = shot("terminal-after.ppm")
+    check("graphical terminal paints the command result", screen_content(terminal_before) != screen_content(terminal_after))
+    type_text("open x")
+    monitor("sendkey ret")
+    check(
+        "terminal translates the open marker instead of hiding it",
+        wait_for("[ui] user@aurora:/home/user$ open x => open:x", timeout=10),
+    )
+
+    # Overflow the terminal so all three scroll behaviors can be measured: the
+    # newest lines follow, Page Up pauses, and Home/End/typing restore follow.
+    for _ in range(3):
+        type_text("help")
+        monitor("sendkey ret")
+    check(
+        "terminal output overflows the viewport",
+        wait_for_count("[ui] user@aurora:/home/user$ help =>", 3, timeout=15),
+    )
+    time.sleep(1.0)
+    overflow_shot = shot("terminal-overflow.ppm")
+    save_evidence("terminal-follow", overflow_shot)
+    out = cmd("kinfo")
+    follow_scroll = field(out, "scroll")
+    check("terminal auto-follows overflown output", field(out, "follow") == 1 and follow_scroll > 0, out)
+
+    monitor("sendkey pgup")
+    time.sleep(0.8)
+    out = cmd("kinfo")
+    paused_scroll = field(out, "scroll")
+    check(
+        "PageUp pauses terminal auto-follow",
+        field(out, "follow") == 0 and paused_scroll < follow_scroll,
+        out,
+    )
+    paused_shot = shot("terminal-paused.ppm")
+    save_evidence("terminal-paused", paused_shot)
+    check(
+        "paused terminal shows older output",
+        screen_content(overflow_shot) != screen_content(paused_shot),
+    )
+
+    monitor("sendkey home")
+    time.sleep(0.8)
+    out = cmd("kinfo")
+    check(
+        "Home jumps terminal to oldest output",
+        field(out, "scroll") == 0 and field(out, "follow") == 0,
+        out,
+    )
+
+    monitor("sendkey end")
+    time.sleep(0.8)
+    out = cmd("kinfo")
+    check(
+        "End resumes terminal at newest output",
+        field(out, "scroll") == follow_scroll and field(out, "follow") == 1,
+        out,
+    )
+
+    monitor("sendkey pgup")
+    time.sleep(0.5)
+    type_text("x")
+    time.sleep(0.8)
+    out = cmd("kinfo")
+    check(
+        "typing resumes terminal auto-follow",
+        field(out, "scroll") == follow_scroll and field(out, "follow") == 1,
+        out,
+    )
+    monitor("sendkey backspace")
+    time.sleep(0.5)
+    save_evidence("terminal-resumed", shot("terminal-resumed.ppm"))
+
+    monitor("sendkey esc")
+    check("Esc returns to Overview", wait_for("[ui] workspace=SYSTEM OVERVIEW", timeout=5))
+    monitor("sendkey f6")
+    check("function keys switch workspaces", wait_for("[ui] workspace=RENDER LAB", timeout=5))
+    monitor("sendkey f1"); time.sleep(0.8)
+
     a = shot("live.ppm")
     check("framebuffer is not blank", len(set(a[15::3 * 211])) > 3)
     monitor("sendkey 6")
     time.sleep(1.5)
     b = shot("render-lab.ppm")
-    check("keyboard IRQ switches workspace (screen changed)", a != b)
+    check("keyboard IRQ switches workspace (document changed)", screen_content(a) != screen_content(b))
     check("keyboard interrupts counted", field(cmd("kinfo"), "keys") > 0)
     pixels = b.split(b"\n", 3)[3]
     sampled_colors = {pixels[i:i + 3] for i in range(0, len(pixels), 3 * 503)}
     check("render lab paints multiple Rust-rendered colors", len(sampled_colors) > 4, len(sampled_colors))
     monitor("sendkey 4"); time.sleep(1.5)
     c = shot("files.ppm")
-    check("file workspace differs from render lab", c != b)
+    check("file workspace differs from render lab", screen_content(c) != screen_content(b))
     monitor("sendkey 5"); time.sleep(1.5)
     d = shot("monitor.ppm")
-    check("system monitor workspace is rendered", d != c)
+    check("system monitor workspace is rendered", screen_content(d) != screen_content(c))
+    check("workspace switches are counted", field(cmd("kinfo"), "ui_ws") >= 5)
 
     out = cmd("poweroff", wait="powering off", timeout=5)
     try:

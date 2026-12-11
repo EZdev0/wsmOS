@@ -2,7 +2,10 @@
 """Repository integrity checks for documentation, manifests, workflows, and language scope."""
 from __future__ import annotations
 
+import os
 import re
+import shutil
+import subprocess
 import sys
 import tomllib
 from pathlib import Path
@@ -23,6 +26,7 @@ SKIP_DIRS = {
     "build",
     "node_modules",
     ".cache",
+    ".tools",
 }
 REQUIRED_FILES = (
     "README.md",
@@ -32,8 +36,11 @@ REQUIRED_FILES = (
     ".github/workflows/ci.yml",
     "docs/ARCHITECTURE.md",
     "docs/BOOTING.md",
+    "docs/CI.md",
+    "docs/ERRORS_AND_FIXES.md",
     "docs/REFERENCE_REVIEW.md",
     "docs/ROADMAP.md",
+    "docs/STATUS.md",
     "docs/TESTING.md",
     "os/Cargo.toml",
     "os/crates/aurora/src/desktop.rs",
@@ -43,6 +50,25 @@ REQUIRED_FILES = (
 )
 JS_SOURCE_SUFFIXES = {".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx"}
 MARKDOWN_LINK = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
+UNPINNED_ACTION = re.compile(r"^[\w.-]+/[\w.-]+@(?:main|master)$")
+
+
+class UniqueKeyLoader(yaml.SafeLoader):
+    """SafeReader that rejects duplicate mapping keys instead of hiding them."""
+
+    def construct_mapping(self, node, deep=False):
+        mapping = {}
+        for key_node, value_node in node.value:
+            key = self.construct_object(key_node, deep=deep)
+            if key in mapping:
+                raise yaml.constructor.ConstructorError(
+                    "while constructing a mapping",
+                    node.start_mark,
+                    f"found duplicate key {key!r}",
+                    key_node.start_mark,
+                )
+            mapping[key] = self.construct_object(value_node, deep=deep)
+        return mapping
 
 
 def files_under(root: Path):
@@ -95,17 +121,82 @@ def check_toml(errors: list[str]) -> int:
     return len(manifests)
 
 
+def check_workflow_structure(path: Path, data: dict, errors: list[str]) -> None:
+    relative = path.relative_to(ROOT)
+    if not isinstance(data.get("name"), str) or not data["name"].strip():
+        errors.append(f"workflow has no name: {relative}")
+    # PyYAML resolves the YAML 1.1 key `on` to the boolean True.
+    if "on" not in data and True not in data:
+        errors.append(f"workflow has no trigger (`on`): {relative}")
+    jobs = data.get("jobs")
+    if not isinstance(jobs, dict) or not jobs:
+        errors.append(f"workflow has no jobs mapping: {relative}")
+        return
+    for job_name, job in jobs.items():
+        if not isinstance(job, dict):
+            errors.append(f"workflow job {job_name!r} is not a mapping: {relative}")
+            continue
+        if "uses" in job:
+            continue  # reusable workflow call
+        if "runs-on" not in job:
+            errors.append(f"workflow job {job_name!r} has no runs-on: {relative}")
+        steps = job.get("steps")
+        if not isinstance(steps, list) or not steps:
+            errors.append(f"workflow job {job_name!r} has no steps: {relative}")
+            continue
+        for index, step in enumerate(steps, start=1):
+            if not isinstance(step, dict):
+                errors.append(f"workflow job {job_name!r} step {index} is not a mapping: {relative}")
+                continue
+            if "uses" not in step and "run" not in step:
+                errors.append(f"workflow job {job_name!r} step {index} has neither uses nor run: {relative}")
+            uses = step.get("uses")
+            if isinstance(uses, str) and UNPINNED_ACTION.match(uses):
+                errors.append(f"workflow action must be pinned to a version, not a branch: {uses} in {relative}")
+
+
 def check_yaml(errors: list[str]) -> int:
     workflows = [path for path in files_under(ROOT) if path.suffix.lower() in {".yml", ".yaml"}]
     for path in workflows:
+        relative = path.relative_to(ROOT)
         try:
-            data = yaml.safe_load(path.read_text(encoding="utf-8"))
+            data = yaml.load(path.read_text(encoding="utf-8"), Loader=UniqueKeyLoader)
         except (yaml.YAMLError, OSError) as exc:
-            errors.append(f"invalid YAML in {path.relative_to(ROOT)}: {exc}")
+            errors.append(f"invalid YAML in {relative}: {exc}")
             continue
         if not isinstance(data, dict):
-            errors.append(f"YAML document must contain a mapping: {path.relative_to(ROOT)}")
+            errors.append(f"YAML document must contain a mapping: {relative}")
+            continue
+        if relative.parts[:2] == (".github", "workflows"):
+            check_workflow_structure(path, data, errors)
     return len(workflows)
+
+
+def check_shell_scripts(errors: list[str]) -> int:
+    scripts = [path for path in files_under(ROOT) if path.suffix.lower() == ".sh"]
+    bash = shutil.which("bash")
+    if not bash:
+        errors.append("bash is required to syntax-check shell scripts")
+        return len(scripts)
+    for path in scripts:
+        relative = path.relative_to(ROOT)
+        if not os.access(path, os.X_OK):
+            errors.append(f"shell script is not executable: {relative}")
+        result = subprocess.run([bash, "-n", str(path)], capture_output=True, text=True)
+        if result.returncode != 0:
+            detail = result.stderr.strip() or "unknown error"
+            errors.append(f"bash syntax error in {relative}: {detail}")
+    return len(scripts)
+
+
+def check_python_sources(errors: list[str]) -> int:
+    sources = [path for path in files_under(ROOT) if path.suffix.lower() == ".py"]
+    for path in sources:
+        try:
+            compile(path.read_text(encoding="utf-8"), str(path), "exec")
+        except (SyntaxError, UnicodeDecodeError) as exc:
+            errors.append(f"Python syntax error in {path.relative_to(ROOT)}: {exc}")
+    return len(sources)
 
 
 def check_language_scope(errors: list[str]) -> int:
@@ -125,6 +216,8 @@ def main() -> int:
     markdown_count = check_markdown(errors)
     toml_count = check_toml(errors)
     yaml_count = check_yaml(errors)
+    shell_count = check_shell_scripts(errors)
+    python_count = check_python_sources(errors)
     js_count = check_language_scope(errors)
 
     if errors:
@@ -136,7 +229,8 @@ def main() -> int:
     print(
         "Repository checks passed: "
         f"{markdown_count} Markdown files, {toml_count} TOML files, "
-        f"{yaml_count} YAML workflow/config files, {js_count} JavaScript/TypeScript files."
+        f"{yaml_count} YAML workflow/config files, {shell_count} shell scripts, "
+        f"{python_count} Python files, {js_count} JavaScript/TypeScript files."
     )
     return 0
 

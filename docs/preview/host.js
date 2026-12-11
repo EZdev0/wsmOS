@@ -183,7 +183,7 @@ async function start() {
     const module = await WebAssembly.instantiate(bytes, {});
     instance = module.instance;
     exportsRef = instance.exports;
-    $("note").innerHTML = "The Rust module is running (" + wasmBytes.toLocaleString() + " bytes). This is the shared <code>no_std</code> core, not the x86_64 kernel. No network request leaves this page.";
+    $("note").innerHTML = "The Rust module is running (" + wasmBytes.toLocaleString() + " bytes). This is the shared <code>no_std</code> core, not the x86_64 kernel. It loads only its own files and makes no third-party request.";
     const restored = restore();
     if (restored) {
       $("note").textContent += " A saved VFS snapshot from this browser was restored.";

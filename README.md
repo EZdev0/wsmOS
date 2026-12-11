@@ -60,7 +60,7 @@ qemu-system-x86_64 -cdrom os/dist/aurora.iso -m 128 -serial stdio
 
 The shared Rust core also runs as WebAssembly. Open `docs/preview/index.html` through any static HTTP server (for example `python3 -m http.server -d docs`). The intended public URLs are `https://ezdev0.github.io/wsmOS/preview/` and `https://ezdev0.github.io/wsmOS/`; enabling them needs a public repository or a plan with Pages for private repositories, see [status](docs/STATUS.md#preview-hosting).
 
-The preview is one HTML file, one local script, and one local `.wasm` file. It makes no network request after loading. Its terminal, files, and document renderer are the same Rust code as the kernel; its VFS snapshot lives in your browser's `localStorage`. It is **not** the bare-metal desktop: only QEMU screenshots show the kernel UI.
+The preview is one HTML file, one local script, and one local `.wasm` file. It loads only those three files from its own origin and makes no third-party request. Its terminal, files, and document renderer are the same Rust code as the kernel; its VFS snapshot lives in your browser's `localStorage`. It is **not** the bare-metal desktop: only QEMU screenshots show the kernel UI.
 
 See [keyboard controls and boot diagnostics](docs/BOOTING.md) and the [test matrix](docs/TESTING.md).
 

@@ -36,7 +36,7 @@ Real output from 11 December 2026 (exit status 0):
 
 ```text
 Repository checks passed: 12 Markdown files, 5 TOML files, 1 YAML workflow/config files, 6 shell scripts, 4 Python files, 1 JavaScript/TypeScript files.
-test result: ok. 105 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+test result: ok. 106 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
 test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
 27 Wasmtime smoke checks passed
 Built .../aurora-kernel.elf (396468 bytes)
@@ -57,14 +57,14 @@ does not measure code coverage.
 
 ## What is asserted
 
-- **Core tests** cover URL resolution, HTTP parsing, malformed/hostile HTML and CSS, style/layout behavior, framebuffer clipping and color conversion, desktop viewport/composition, keyboard decoding (shift, caps lock, releases, arrows, function keys, Ctrl/Alt/Tab), the window manager (open/focus/close/minimize/maximize/move/resize/clamp/cycle), launcher ranking (including `files` above Terminal), themes (accent, wallpaper, motion, `set`), terminal scrollback/input bounds/history recall/line kill/marker translation/HTML escaping, VFS operations/snapshots, shell completion/`tree`/`stat`/`storage`/`bookmark`/`theme`, and scheduler accounting.
+- **Core tests** cover URL resolution, HTTP parsing, malformed/hostile HTML and CSS, style/layout behavior, framebuffer clipping and color conversion, desktop viewport/composition, keyboard decoding (shift, caps lock, releases, arrows, function keys, Ctrl/Alt/Tab), the window manager (open/focus/close/minimize/maximize/move/resize/clamp/cycle), app identity round-trips (digit, F-key, scancode, title, address, and dock label agree for every app), launcher ranking (including `files` above Terminal), themes (accent, wallpaper, motion, `set`), terminal scrollback/input bounds/history recall/line kill/marker translation/HTML escaping, VFS operations/snapshots, shell completion/`tree`/`stat`/`storage`/`bookmark`/`theme`, and scheduler accounting.
 - **Wasmtime smoke tests** call exported version, shell, VFS, URL, HTTP, browser-layout, pixel-render, link-hit-test, and history functions. They inspect results from the compiled module rather than a mock or a hand-written WAT substitute. `make preview` runs the same suite against the committed `docs/preview/aurora.wasm`, so a stale preview module fails.
 - **QEMU tests** read the real serial console, issue shell commands, verify timer ticks and both worker counters advance, exercise the in-memory VFS, inject keyboard events, and compare framebuffer screendumps (the crop comes from the kernel's boot geometry, and the animated backdrop is excluded, so a time-only change cannot fake an app switch). They focus the terminal, type `calc 42` one key at a time, assert the serial log and UI counter, confirm the terminal pixels change, and type `open x` to verify marker translation. The window-manager block opens every app, checks `windows`/`focusapp`, cycles with `Alt+Tab`, opens and filters the launcher (`Ctrl+K`, `files`, `Enter`), cycles the theme (`Ctrl+T`), minimizes (`Ctrl+M`), and closes (`Ctrl+W`). Shell checks cover `tree /etc`, `stat /etc/hostname`, `theme`, `bookmark`, and `bookmarks`. Three typed `help` runs overflow the 64-line scrollback; the test asserts auto-follow, `Page Up` pause, `Home`, and `End` resume. The same flow boots either the direct ELF or the GRUB ISO. `--session-dir` writes the ordered PNG evidence; `--evidence-dir` writes the terminal scroll frames.
 - **Repository checks** parse every project TOML and YAML file, reject duplicate YAML keys and invalid workflow structure, require pinned action versions, syntax-check bash and Python files, check local Markdown links/newlines, require core docs, fail if JavaScript/TypeScript source files or a root Node package appear outside the one preview host, and verify that `docs/preview/index.html` loads exactly one local `host.js` and the local `aurora.wasm` with no remote asset.
 
 ## Local baseline
 
-On 11 December 2026 `make verify` produced 105 unit and 19 integration tests,
+On 11 December 2026 `make verify` produced 106 unit and 19 integration tests,
 27 Wasmtime ABI checks, and 48 QEMU checks for each of the direct ELF, primary
 ISO, and forced fallback ISO paths. The primary ISO was built with
 `GRUB path: grub-mkrescue`; the fallback reported
@@ -123,6 +123,8 @@ On 11 December 2026 a Playwright run against that server reported:
 - the page made no request after loading the module (the host has no network code; `check_repo.py` enforces it).
 
 Screenshots: `docs/images/preview-desktop.png` and `docs/images/preview-mobile.png`, taken from that run at 1280x860 and 390x844. They show the preview, not the kernel.
+
+The browser check is **manual and not part of `make verify` or CI**. CI proves that the committed module answers the ABI; it does not prove that `host.js` wires the page. Re-run the Playwright flow above after changing the host.
 
 ## Terminal overflow evidence
 

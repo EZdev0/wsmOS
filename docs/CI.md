@@ -13,7 +13,7 @@ under the ignored `os/.tools/` prefix by `make tools`.
 | --- | --- |
 | `python3 scripts/check_repo.py` | passed: 12 Markdown, 5 TOML, 1 YAML, 6 shell, 4 Python, 1 JavaScript/TypeScript file (the preview host) |
 | `make fmt-check` | passed |
-| `cargo test --manifest-path os/Cargo.toml -p aurora` | 105 unit + 19 integration tests passed |
+| `cargo test --manifest-path os/Cargo.toml -p aurora` | 106 unit + 19 integration tests passed |
 | `make clippy` | passed for host, wasm32, and x86_64-unknown-none with `-D warnings` |
 | `make wasm` | 27 Wasmtime smoke checks passed |
 | `make preview` | module copied to `docs/preview/aurora.wasm`; 27 ABI checks passed against the committed copy |

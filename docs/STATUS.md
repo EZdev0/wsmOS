@@ -40,7 +40,7 @@ make preview   # rebuild docs/preview/aurora.wasm and smoke-test the copy
   `tree`, `stat`, `storage`, `theme`, `bookmark`, and `bookmarks` shell commands.
 - A bounded HTML/CSS renderer, an in-memory VFS, and a scheduler model in the
   shared `no_std` core.
-- 105 host unit tests, 19 host integration tests, 27 Wasmtime ABI checks, and
+- 106 host unit tests, 19 host integration tests, 27 Wasmtime ABI checks, and
   48 QEMU checks for each of the ELF, primary ISO, and fallback ISO paths.
 - A self-contained WebAssembly preview with terminal, files, persistence, and
   the Rust renderer; the committed module is re-tested by CI against the

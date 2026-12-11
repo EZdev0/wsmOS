@@ -28,7 +28,9 @@ TOOLS = os.path.join(ROOT, ".tools", "root")
 QEMU = "qemu-system-x86_64"
 QEMU_DATA_ARGS = []
 local_qemu = os.path.join(TOOLS, "usr", "bin", QEMU)
-if shutil.which(QEMU) is None and os.path.isfile(local_qemu):
+# Prefer the self-contained prefix: it ships the QEMU modules that a partial
+# host install can miss ("could not load module for type 'tcg-accel-ops'").
+if os.path.isfile(local_qemu):
     QEMU = local_qemu
     QEMU_DATA_ARGS = ["-L", os.path.join(TOOLS, "usr", "share", "qemu")]
     os.environ["PATH"] = os.path.join(TOOLS, "usr", "bin") + os.pathsep + os.environ.get("PATH", "")
@@ -134,6 +136,18 @@ def save_png(directory, name, data):
     with open(os.path.join(directory, name + ".png"), "wb") as image:
         image.write(ppm_to_png(data))
 
+def refresh_viewport():
+    """Read the focused window's content rectangle from the kernel's log.
+
+    The window manager cascades windows, so the crop moves when focus changes.
+    The kernel prints `[ui] content=WxH+X+Y` every time that rectangle changes.
+    """
+    global VIEWPORT
+    matches = re.findall(rb"\[ui\] content=(\d+)x(\d+)\+(\d+)\+(\d+)", buf)
+    if matches:
+        vw, vh, vx, vy = map(int, matches[-1])
+        VIEWPORT = (vx, vy, vx + vw, vy + vh)
+
 def screen_content(data):
     """Return only the document viewport, so backdrop animation cannot fake a UI change.
 
@@ -174,6 +188,7 @@ try:
     vw, vh, vx, vy = map(int, geometry.groups())
     VIEWPORT = (vx, vy, vx + vw, vy + vh)
     wait_for("aurora> ")
+    refresh_viewport()
 
     out = cmd("calc (2+3)*4")
     check("shell: calc", "20" in out, out)
@@ -200,7 +215,8 @@ try:
     # The on-screen terminal is a second, independent path into the same shell:
     # PS/2 IRQ -> Rust scancode decoder -> kernel UI state -> Os::exec.
     monitor("sendkey 3"); time.sleep(1.0)
-    check("workspace shortcut focuses the terminal", wait_for("[ui] workspace=SYSTEM TERMINAL", timeout=5))
+    check("window shortcut focuses the terminal", wait_for("[ui] window=SYSTEM TERMINAL", timeout=5))
+    refresh_viewport()
     terminal_before = shot("terminal.ppm")
     type_text("calc 42")
     monitor("sendkey ret")
@@ -283,15 +299,18 @@ try:
     save_png(args.evidence_dir, "terminal-resumed", shot("terminal-resumed.ppm"))
 
     monitor("sendkey esc")
-    check("Esc returns to Overview", wait_for("[ui] workspace=SYSTEM OVERVIEW", timeout=5))
+    check("Esc returns to Overview", wait_for("[ui] window=SYSTEM OVERVIEW", timeout=5))
+    refresh_viewport()
     monitor("sendkey f6")
-    check("function keys switch workspaces", wait_for("[ui] workspace=RENDER LAB", timeout=5))
-    monitor("sendkey f1"); time.sleep(0.8)
+    check("function keys open windows", wait_for("[ui] window=RENDER LAB", timeout=5))
+    refresh_viewport()
+    monitor("sendkey f1"); time.sleep(0.8); refresh_viewport()
 
     a = shot("live.ppm")
     check("framebuffer is not blank", len(set(a[15::3 * 211])) > 3)
     monitor("sendkey 6")
     time.sleep(1.5)
+    refresh_viewport()
     b = shot("render-lab.ppm")
     save_png(args.session_dir, "workspace-render-lab", b)
     check("keyboard IRQ switches workspace (document changed)", screen_content(a) != screen_content(b))
@@ -299,15 +318,57 @@ try:
     pixels = b.split(b"\n", 3)[3]
     sampled_colors = {pixels[i:i + 3] for i in range(0, len(pixels), 3 * 503)}
     check("render lab paints multiple Rust-rendered colors", len(sampled_colors) > 4, len(sampled_colors))
-    monitor("sendkey 4"); time.sleep(1.5)
+    monitor("sendkey 4"); time.sleep(1.5); refresh_viewport()
     c = shot("files.ppm")
     save_png(args.session_dir, "workspace-files", c)
     check("file workspace differs from render lab", screen_content(c) != screen_content(b))
-    monitor("sendkey 5"); time.sleep(1.5)
+    monitor("sendkey 5"); time.sleep(1.5); refresh_viewport()
     d = shot("monitor.ppm")
     save_png(args.session_dir, "workspace-monitor", d)
     check("system monitor workspace is rendered", screen_content(d) != screen_content(c))
-    check("workspace switches are counted", field(cmd("kinfo"), "ui_ws") >= 5)
+    check("window opens are counted", field(cmd("kinfo"), "ui_opens") >= 5)
+
+    # Window manager: every opened app stays in the stack with one focused
+    # window. The counters come from the kernel, not from this test.
+    out = cmd("kinfo")
+    check("window manager keeps every opened app", field(out, "windows") >= 5, out)
+    check("window manager reports the focused app", field(out, "focusapp") == 5, out)
+    save_png(args.session_dir, "desktop-windows", d)
+
+    monitor("sendkey alt-tab"); time.sleep(0.9); refresh_viewport()
+    out_tab = cmd("kinfo")
+    check("Alt+Tab cycles the focused window", field(out_tab, "focusapp") != field(out, "focusapp"), (out, out_tab))
+    save_png(args.session_dir, "focus-terminal", shot("focus-terminal.ppm"))
+
+    monitor("sendkey ctrl-k"); time.sleep(0.8)
+    out = cmd("kinfo")
+    check("Ctrl+K opens the app launcher", field(out, "launcher") == 1, out)
+    save_png(args.session_dir, "launcher", shot("launcher.ppm"))
+    type_text("files"); time.sleep(0.6)
+    save_png(args.session_dir, "launcher-filter", shot("launcher-filter.ppm"))
+    monitor("sendkey ret"); time.sleep(1.2); refresh_viewport()
+    out = cmd("kinfo")
+    check("launcher opens the filtered app", field(out, "launcher") == 0 and field(out, "focusapp") == 4, out)
+
+    monitor("sendkey ctrl-t"); time.sleep(0.8)
+    out_theme = cmd("kinfo")
+    check("Ctrl+T changes the theme accent", field(out_theme, "theme") == 2, out_theme)
+    save_png(args.session_dir, "theme-cyan", shot("theme-cyan.ppm"))
+
+    monitor("sendkey ctrl-m"); time.sleep(0.9)
+    out = cmd("kinfo")
+    check("Ctrl+M minimizes the focused window", field(out, "minimized") >= 1, out)
+    monitor("sendkey ctrl-w"); time.sleep(0.9)
+    out_close = cmd("kinfo")
+    check("Ctrl+W closes a window", field(out_close, "windows") == field(out, "windows") - 1, (out, out_close))
+
+    check("shell: tree renders a real hierarchy", "|--" in cmd("tree /etc"))
+    check("shell: stat reports the real file size", "Size: 7 bytes" in cmd("stat /etc/hostname"))
+    out = cmd("theme")
+    check("shell: theme reports the active palette", "accent=" in out and "wallpaper=" in out, out)
+    cmd("open about:home")
+    check("shell: bookmark stores a URL", "saved about:home" in cmd("bookmark"))
+    check("shell: bookmarks lists the stored URL", "about:home" in cmd("bookmarks"))
 
     out = cmd("poweroff", wait="powering off", timeout=5)
     try:

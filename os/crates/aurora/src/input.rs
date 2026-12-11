@@ -13,6 +13,9 @@ pub enum Key {
     Escape,
     ArrowUp,
     ArrowDown,
+    ArrowLeft,
+    ArrowRight,
+    Tab,
     PageUp,
     PageDown,
     Home,
@@ -25,6 +28,8 @@ pub enum Key {
 pub struct Decoder {
     shift: bool,
     caps: bool,
+    ctrl: bool,
+    alt: bool,
     extended: bool,
 }
 
@@ -33,6 +38,8 @@ impl Decoder {
         Decoder {
             shift: false,
             caps: false,
+            ctrl: false,
+            alt: false,
             extended: false,
         }
     }
@@ -43,6 +50,14 @@ impl Decoder {
 
     pub fn caps_lock(&self) -> bool {
         self.caps
+    }
+
+    pub fn ctrl(&self) -> bool {
+        self.ctrl
+    }
+
+    pub fn alt(&self) -> bool {
+        self.alt
     }
 
     /// Decode one scan-code byte. Returns `Some(key)` only for key presses.
@@ -57,6 +72,21 @@ impl Decoder {
         }
         let released = code & 0x80 != 0;
         let base = code & 0x7F;
+        // Track every modifier on press and release. Extended Alt and Ctrl
+        // arrive as E0 plus the same base code; both paths set the same flag.
+        match base {
+            0x1D => {
+                self.ctrl = !released;
+                self.extended = false;
+                return None;
+            }
+            0x38 => {
+                self.alt = !released;
+                self.extended = false;
+                return None;
+            }
+            _ => {}
+        }
         if released {
             match base {
                 0x2A | 0x36 => self.shift = false,
@@ -81,6 +111,8 @@ impl Decoder {
             return match base {
                 0x48 => Some(Key::ArrowUp),
                 0x50 => Some(Key::ArrowDown),
+                0x4B => Some(Key::ArrowLeft),
+                0x4D => Some(Key::ArrowRight),
                 0x49 => Some(Key::PageUp),
                 0x51 => Some(Key::PageDown),
                 0x47 => Some(Key::Home),
@@ -99,6 +131,7 @@ impl Decoder {
         match base {
             0x01 => Some(Key::Escape),
             0x0E => Some(Key::Backspace),
+            0x0F => Some(Key::Tab),
             0x1C => Some(Key::Enter),
             0x39 => Some(Key::Char(' ')),
             0x02 => Some(Key::Char(if shifted { '!' } else { '1' })),
@@ -219,9 +252,19 @@ mod tests {
         assert_eq!(
             keys(
                 &mut d,
-                &[0xE0, 0x48, 0xE0, 0xC8, 0xE0, 0x50, 0xE0, 0x4F, 0xE0, 0x47]
+                &[
+                    0xE0, 0x48, 0xE0, 0xC8, 0xE0, 0x50, 0xE0, 0x4F, 0xE0, 0x47, 0xE0, 0x4B, 0xE0,
+                    0x4D,
+                ]
             ),
-            [Key::ArrowUp, Key::ArrowDown, Key::End, Key::Home]
+            [
+                Key::ArrowUp,
+                Key::ArrowDown,
+                Key::End,
+                Key::Home,
+                Key::ArrowLeft,
+                Key::ArrowRight,
+            ]
         );
     }
 
@@ -257,5 +300,26 @@ mod tests {
         );
         assert!(!d.shift());
         assert!(!d.caps_lock());
+    }
+
+    #[test]
+    fn ctrl_alt_and_tab_are_decoded() {
+        let mut d = Decoder::new();
+        // Ctrl press, then K, then both releases.
+        assert_eq!(keys(&mut d, &[0x1D]), []);
+        assert!(d.ctrl());
+        assert_eq!(keys(&mut d, &[0x25]), [Key::Char('k')]);
+        assert!(d.ctrl());
+        assert_eq!(keys(&mut d, &[0x9D]), []);
+        assert!(!d.ctrl());
+        // Extended Alt (right Alt) and the Tab key.
+        assert_eq!(keys(&mut d, &[0xE0, 0x38]), []);
+        assert!(d.alt());
+        assert_eq!(keys(&mut d, &[0x0F]), [Key::Tab]);
+        assert_eq!(keys(&mut d, &[0xE0, 0xB8]), []);
+        assert!(!d.alt());
+        // Left Alt press and release.
+        assert_eq!(keys(&mut d, &[0x38, 0xB8]), []);
+        assert!(!d.alt());
     }
 }

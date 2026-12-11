@@ -17,8 +17,9 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use arch::{Display, Frame};
+use aurora::apps;
 use aurora::browser::Page;
-use aurora::desktop::{DesktopApp, DesktopRenderer, DesktopStatus};
+use aurora::desktop::{DesktopApp, DesktopRenderer, DesktopStatus, Session, WindowView};
 use aurora::input::{Decoder, Key};
 use aurora::raster::Framebuffer;
 use aurora::sched::Scheduler;
@@ -85,6 +86,11 @@ static UI_SWITCHES: AtomicU64 = AtomicU64::new(0);
 /// Last clamped document scroll offset and follow flag, sampled for diagnostics.
 static UI_SCROLL: AtomicU64 = AtomicU64::new(0);
 static UI_FOLLOW: AtomicU8 = AtomicU8::new(1);
+static UI_WINDOWS: AtomicU64 = AtomicU64::new(0);
+static UI_MINIMIZED: AtomicU64 = AtomicU64::new(0);
+static UI_FOCUS: AtomicU8 = AtomicU8::new(1);
+static UI_LAUNCHER: AtomicU8 = AtomicU8::new(0);
+static UI_THEME: AtomicU8 = AtomicU8::new(0);
 static KEYQ: [AtomicU8; 64] = [const { AtomicU8::new(0) }; 64];
 static KEYQ_HEAD: AtomicUsize = AtomicUsize::new(0);
 static KEYQ_TAIL: AtomicUsize = AtomicUsize::new(0);
@@ -301,17 +307,21 @@ fn live_html(k: &Kernel, display_ok: bool) -> String {
 }
 
 fn files_html(k: &Kernel) -> String {
+    let cwd = k.os.cwd.clone();
+    let entries =
+        k.os.vfs
+            .list(&cwd)
+            .or_else(|_| k.os.vfs.list("/"))
+            .unwrap_or_default();
     let mut rows = String::new();
-    if let Ok(entries) = k.os.vfs.list("/") {
-        for entry in entries {
-            let kind = if entry.is_dir { "DIRECTORY" } else { "FILE" };
-            rows.push_str(&format!(
-                "<tr><td><code>{}</code></td><td>{}</td><td>{}</td></tr>",
-                html_escape(&entry.name),
-                kind,
-                entry.size
-            ));
-        }
+    for entry in entries {
+        let kind = if entry.is_dir { "DIRECTORY" } else { "FILE" };
+        rows.push_str(&format!(
+            "<tr><td><code>{}</code></td><td>{}</td><td>{}</td></tr>",
+            html_escape(&entry.name),
+            kind,
+            entry.size
+        ));
     }
     format!(
         "<html><head><title>Virtual filesystem</title><style>\
@@ -319,10 +329,33 @@ fn files_html(k: &Kernel) -> String {
          td,th{{border:1px solid #3b4964;padding:6px 10px}} th{{background:#1b2942;color:#59d9e8}}\
          .dim{{color:#9cadc9}} code{{color:#f4c96b}}\
          </style></head><body><h1>Virtual filesystem</h1>\
-         <p class=dim>Root entries from the kernel's in-memory VFS. Use the serial shell for file operations.</p>\
+         <p class=dim>Directory <code>{}</code> from the kernel's in-memory VFS.</p>\
          <table border=1><tr><th>Name</th><th>Kind</th><th>Bytes</th></tr>{}</table>\
-         <p class=dim>This filesystem is volatile and will reset on reboot.</p></body></html>",
+         <p class=dim>Use <code>cd</code>, <code>ls</code>, <code>cat</code>, <code>tree</code>, and <code>stat</code> in the terminal. The VFS is volatile and resets on reboot.</p></body></html>",
+        html_escape(&cwd),
         rows
+    )
+}
+
+fn browser_html(k: &Kernel) -> String {
+    let mut card = String::from("<div class=card><h2>Bookmarks</h2>");
+    if k.os.bookmarks.is_empty() {
+        card.push_str("<p class=dim>No bookmarks yet. Run <code>bookmark about:home</code> in the terminal.</p>");
+    } else {
+        for bookmark in &k.os.bookmarks {
+            card.push_str(&format!(
+                "<p><a href=\"{}\">{}</a> <span class=dim>{}</span></p>",
+                html_escape(&bookmark.url),
+                html_escape(&bookmark.title),
+                html_escape(&bookmark.url)
+            ));
+        }
+    }
+    card.push_str("</div>");
+    aurora::pages::HOME.replacen(
+        "<h2>Workspaces</h2>",
+        &format!("{}<h2>Workspaces</h2>", card),
+        1,
     )
 }
 
@@ -340,7 +373,7 @@ fn terminal_intro() -> Terminal {
 fn workspace_html(app: DesktopApp, k: &Kernel, display_ok: bool, terminal: &Terminal) -> String {
     match app {
         DesktopApp::Overview => aurora::pages::HOME.to_string(),
-        DesktopApp::Browser => aurora::pages::HOME.to_string(),
+        DesktopApp::Browser => browser_html(k),
         DesktopApp::Terminal => {
             let blink = (TICKS.load(Ordering::Relaxed) / (TICK_HZ / 2).max(1)).is_multiple_of(2);
             terminal.page_html(&k.os.prompt(), blink)
@@ -354,41 +387,127 @@ fn workspace_html(app: DesktopApp, k: &Kernel, display_ok: bool, terminal: &Term
 struct Ui {
     display: Option<Display>,
     screen: Framebuffer,
-    content: Framebuffer,
     app: DesktopApp,
     scroll: i32,
     follow: bool,
     terminal: Terminal,
+    wm: aurora::wm::WindowManager,
+    theme: aurora::theme::Theme,
+    launcher: bool,
+    launcher_query: String,
+    last_content: aurora::desktop::Rect,
 }
 
-/// Change the focused workspace and leave a serial breadcrumb for the boot test.
-fn switch_workspace(ui: &mut Ui, app: DesktopApp) {
-    if ui.app == app {
-        return;
+fn app_code(app: DesktopApp) -> u8 {
+    apps::shortcut(app)
+}
+
+fn theme_code(theme: aurora::theme::Theme) -> u8 {
+    match theme.accent {
+        aurora::theme::Accent::Lime => 1,
+        aurora::theme::Accent::Cyan => 2,
+        aurora::theme::Accent::Amber => 3,
+        aurora::theme::Accent::Violet => 4,
+    }
+}
+
+/// Open or focus an app and leave a serial breadcrumb for the boot test.
+fn open_app(ui: &mut Ui, app: DesktopApp) {
+    let was = ui.wm.focused_app();
+    ui.wm.open(app);
+    if was != Some(app) {
+        UI_SWITCHES.fetch_add(1, Ordering::Relaxed);
     }
     ui.app = app;
     ui.scroll = 0;
     ui.follow = app == DesktopApp::Terminal;
-    UI_SWITCHES.fetch_add(1, Ordering::Relaxed);
-    kprintln!("[ui] workspace={}", app.title());
+    ui.launcher = false;
+    ui.launcher_query.clear();
+    kprintln!("[ui] window={}", app.title());
+}
+
+/// Keep the routing target, the counters, and the serial geometry in sync with
+/// the window manager. Called after every key that can change a window.
+fn sync_focus(ui: &mut Ui) {
+    let app = ui.wm.focused_app().unwrap_or(DesktopApp::Overview);
+    if app != ui.app {
+        ui.app = app;
+        ui.scroll = 0;
+        ui.follow = app == DesktopApp::Terminal;
+        kprintln!("[ui] focus={}", app.title());
+    }
+    UI_WINDOWS.store(ui.wm.count() as u64, Ordering::Relaxed);
+    UI_MINIMIZED.store(
+        ui.wm.windows().iter().filter(|w| w.minimized).count() as u64,
+        Ordering::Relaxed,
+    );
+    UI_FOCUS.store(app_code(app), Ordering::Relaxed);
+    UI_LAUNCHER.store(u8::from(ui.launcher), Ordering::Relaxed);
+    UI_THEME.store(theme_code(ui.theme), Ordering::Relaxed);
+    let content = ui
+        .wm
+        .focused()
+        .map(|window| window.content_rect())
+        .unwrap_or_else(|| DesktopRenderer::viewport(ui.screen.width, ui.screen.height));
+    if content != ui.last_content {
+        ui.last_content = content;
+        kprintln!(
+            "[ui] content={}x{}+{}+{}",
+            content.width,
+            content.height,
+            content.x,
+            content.y
+        );
+    }
 }
 
 impl Ui {
     fn redraw(&mut self, html: String, status: DesktopStatus) {
-        let viewport = DesktopRenderer::viewport(self.screen.width, self.screen.height);
-        self.content.resize(viewport.width, viewport.height);
-        let mut page = Page::new(self.app.address(), &html);
-        page.relayout(self.content.width);
-        let max_scroll = (page.content_height() - self.content.height).max(0);
-        if self.app == DesktopApp::Terminal && self.follow {
+        let app = self.wm.focused_app().unwrap_or(DesktopApp::Overview);
+        let content = self
+            .wm
+            .focused()
+            .map(|window| window.content_rect())
+            .unwrap_or_else(|| DesktopRenderer::viewport(self.screen.width, self.screen.height));
+        let mut page = Page::new(app.address(), &html);
+        page.relayout(content.width);
+        let max_scroll = (page.content_height() - content.height).max(0);
+        if app == DesktopApp::Terminal && self.follow {
             self.scroll = max_scroll;
         } else {
             self.scroll = self.scroll.clamp(0, max_scroll);
         }
         UI_SCROLL.store(self.scroll as u64, Ordering::Relaxed);
         UI_FOLLOW.store(u8::from(self.follow), Ordering::Relaxed);
-        page.paint(&mut self.content, self.scroll);
-        DesktopRenderer::render(&mut self.screen, &self.content, status);
+
+        let focus = self.wm.focused_id();
+        let mut ordered: Vec<&aurora::wm::Window> = self.wm.windows().iter().collect();
+        ordered.sort_by_key(|window| window.z);
+        let mut views: Vec<WindowView> = Vec::with_capacity(ordered.len());
+        for window in ordered {
+            let is_focused = Some(window.id) == focus;
+            views.push(WindowView {
+                id: window.id,
+                app: window.app,
+                rect: window.rect,
+                minimized: window.minimized,
+                maximized: window.maximized,
+                content: if is_focused { Some(&page) } else { None },
+                scroll: if is_focused { self.scroll } else { 0 },
+            });
+        }
+        let results = apps::launch_filter(&self.launcher_query);
+        DesktopRenderer::render(
+            &mut self.screen,
+            Session {
+                windows: &views,
+                focused: focus,
+                theme: self.theme,
+                launcher: if self.launcher { Some(&results) } else { None },
+                launcher_query: &self.launcher_query,
+                status,
+            },
+        );
         if let Some(display) = &self.display {
             display.blit(
                 &self.screen.pixels,
@@ -429,7 +548,7 @@ fn kernel_command(k: &mut Kernel, line: &str) -> String {
     match line.trim() {
         "poweroff" | "shutdown" => poweroff(),
         "kinfo" => format!(
-            "ticks={} switches={} worker_a={} worker_b={} keys={} ui_cmds={} ui_ws={} scroll={} follow={} threads={}\n",
+            "ticks={} switches={} worker_a={} worker_b={} keys={} ui_cmds={} ui_opens={} scroll={} follow={} threads={} windows={} minimized={} focusapp={} launcher={} theme={}\n",
             TICKS.load(Ordering::Relaxed),
             k.os.sched.context_switches,
             WORKER[0].load(Ordering::Relaxed),
@@ -439,7 +558,12 @@ fn kernel_command(k: &mut Kernel, line: &str) -> String {
             UI_SWITCHES.load(Ordering::Relaxed),
             UI_SCROLL.load(Ordering::Relaxed),
             UI_FOLLOW.load(Ordering::Relaxed),
-            k.threads.len()
+            k.threads.len(),
+            UI_WINDOWS.load(Ordering::Relaxed),
+            UI_MINIMIZED.load(Ordering::Relaxed),
+            UI_FOCUS.load(Ordering::Relaxed),
+            UI_LAUNCHER.load(Ordering::Relaxed),
+            UI_THEME.load(Ordering::Relaxed)
         ),
         other => k.os.exec(other),
     }
@@ -508,15 +632,22 @@ pub extern "C" fn kmain() -> ! {
         viewport.x,
         viewport.y
     );
+    let bounds = DesktopRenderer::window_bounds(sw, sh);
     let mut ui = Ui {
         display,
         screen: Framebuffer::new(sw, sh),
-        content: Framebuffer::new(viewport.width, viewport.height),
         app: DesktopApp::Overview,
         scroll: 0,
         follow: true,
         terminal: terminal_intro(),
+        wm: aurora::wm::WindowManager::new(bounds),
+        theme: aurora::theme::Theme::default(),
+        launcher: false,
+        launcher_query: String::new(),
+        last_content: viewport,
     };
+    ui.wm.open(DesktopApp::Overview);
+    sync_focus(&mut ui);
 
     arch::sti();
     kprintln!("AURORA OS: kernel ready");
@@ -556,18 +687,106 @@ pub extern "C" fn kmain() -> ! {
             }
         }
         // Keyboard: decode set-1 scan codes, then route the key to the focused app.
+        // Ctrl and Alt are read after `feed`, so a modified letter stays a Char.
         while let Some(sc) = read_scancode() {
             let Some(key) = decoder.feed(sc) else {
                 continue;
             };
+            let ctrl = decoder.ctrl();
+            let alt = decoder.alt();
+            let shift = decoder.shift();
             let mut changed = true;
+            if ui.launcher {
+                match key {
+                    Key::Escape => {
+                        ui.launcher = false;
+                        ui.launcher_query.clear();
+                    }
+                    Key::Enter => {
+                        let results = apps::launch_filter(&ui.launcher_query);
+                        if let Some(app) = results.first().copied() {
+                            open_app(&mut ui, app);
+                        }
+                    }
+                    Key::Backspace => {
+                        ui.launcher_query.pop();
+                    }
+                    Key::Char(c) if !c.is_control() => {
+                        if ui.launcher_query.chars().count() < 32 {
+                            ui.launcher_query.push(c);
+                        }
+                    }
+                    _ => changed = false,
+                }
+                if changed {
+                    dirty = true;
+                }
+                sync_focus(&mut ui);
+                continue;
+            }
             match key {
+                Key::Tab if alt => {
+                    ui.wm.cycle();
+                }
+                Key::Char('k') if ctrl => {
+                    ui.launcher = true;
+                    ui.launcher_query.clear();
+                }
+                Key::Char('t') if ctrl => {
+                    ui.theme.accent = ui.theme.accent.next();
+                }
+                Key::Char('m') if ctrl => {
+                    ui.wm.minimize_focused();
+                }
+                Key::Char('w') if ctrl => {
+                    ui.wm.close_focused();
+                }
+                Key::Char(' ') if ctrl => {
+                    ui.wm.toggle_maximize_focused();
+                }
+                Key::Char('u') if ctrl && ui.app == DesktopApp::Terminal => {
+                    ui.terminal.kill_line();
+                }
+                Key::Char('l') if ctrl && ui.app == DesktopApp::Terminal => {
+                    ui.terminal.finish(CLEAR);
+                }
+                Key::ArrowUp if alt => {
+                    ui.wm.move_focused(0, if shift { -24 } else { -16 });
+                }
+                Key::ArrowDown if alt => {
+                    ui.wm.move_focused(0, if shift { 24 } else { 16 });
+                }
+                Key::ArrowLeft if alt => {
+                    ui.wm.move_focused(if shift { -24 } else { -16 }, 0);
+                }
+                Key::ArrowRight if alt => {
+                    ui.wm.move_focused(if shift { 24 } else { 16 }, 0);
+                }
                 Key::Function(number) => match DesktopApp::from_function(number) {
-                    Some(app) => switch_workspace(&mut ui, app),
+                    Some(app) => open_app(&mut ui, app),
                     None => changed = false,
                 },
                 Key::Escape if ui.app == DesktopApp::Terminal => {
-                    switch_workspace(&mut ui, DesktopApp::Overview)
+                    open_app(&mut ui, DesktopApp::Overview)
+                }
+                Key::Escape => changed = false,
+                Key::Tab if ui.app == DesktopApp::Terminal => {
+                    let input = ui.terminal.input().to_string();
+                    let completed = {
+                        let guard = KERNEL.lock();
+                        guard.as_ref().and_then(|kernel| kernel.os.complete(&input))
+                    };
+                    if let Some(text) = completed {
+                        ui.terminal.set_input(&text);
+                    }
+                }
+                Key::ArrowUp if ui.app == DesktopApp::Terminal => {
+                    ui.terminal.recall_up();
+                    ui.follow = true;
+                }
+                Key::ArrowDown if ui.app == DesktopApp::Terminal => {
+                    ui.terminal.recall_down();
+                    ui.follow = true;
                 }
                 Key::ArrowUp => {
                     ui.scroll = ui.scroll.saturating_sub(24);
@@ -598,7 +817,7 @@ pub extern "C" fn kmain() -> ! {
                     ui.follow = true;
                 }
                 Key::Char(c) => match DesktopApp::from_digit(c) {
-                    Some(app) => switch_workspace(&mut ui, app),
+                    Some(app) => open_app(&mut ui, app),
                     None => changed = false,
                 },
                 Key::Backspace if ui.app == DesktopApp::Terminal => {
@@ -632,6 +851,7 @@ pub extern "C" fn kmain() -> ! {
             if changed {
                 dirty = true;
             }
+            sync_focus(&mut ui);
         }
 
         // The software compositor animates at a bounded four frames per second.
@@ -644,11 +864,14 @@ pub extern "C" fn kmain() -> ! {
                 let kernel = guard.as_ref().unwrap();
                 let html = workspace_html(ui.app, kernel, ui.display.is_some(), &ui.terminal);
                 let status = DesktopStatus {
-                    app: ui.app,
                     uptime_seconds: kernel.os.uptime_secs(),
                     allocator_used_kib: (kernel.os.frames.used_frames() as u64) * 4,
                     allocator_total_kib: (kernel.os.frames.total() as u64) * 4,
-                    animation_frame: now / frame_interval,
+                    animation_frame: if ui.theme.motion {
+                        now / frame_interval
+                    } else {
+                        0
+                    },
                 };
                 (html, status)
             };

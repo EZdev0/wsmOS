@@ -9,6 +9,8 @@ pub struct Framebuffer {
     pub width: i32,
     pub height: i32,
     pub pixels: Vec<u32>,
+    /// Inclusive-exclusive clip rectangle: `[x0, y0, x1, y1]`.
+    clip: [i32; 4],
 }
 
 impl Framebuffer {
@@ -18,6 +20,7 @@ impl Framebuffer {
             width: w,
             height: h,
             pixels: vec![0xFFFFFF; (w * h) as usize],
+            clip: [0, 0, w, h],
         }
     }
 
@@ -28,7 +31,25 @@ impl Framebuffer {
             self.height = h;
             self.pixels.clear();
             self.pixels.resize((w * h) as usize, 0xFFFFFF);
+            self.clip = [0, 0, w, h];
         }
+    }
+
+    /// Limit every later paint to a rectangle. Intersects with the current clip.
+    pub fn set_clip(&mut self, x: i32, y: i32, width: i32, height: i32) {
+        let x0 = x.max(self.clip[0]);
+        let y0 = y.max(self.clip[1]);
+        let x1 = x.saturating_add(width.max(0)).min(self.clip[2]);
+        let y1 = y.saturating_add(height.max(0)).min(self.clip[3]);
+        self.clip = [x0, y0, x1.max(x0), y1.max(y0)];
+    }
+
+    pub fn reset_clip(&mut self) {
+        self.clip = [0, 0, self.width, self.height];
+    }
+
+    pub fn clip(&self) -> [i32; 4] {
+        self.clip
     }
 
     pub fn clear(&mut self, color: u32) {
@@ -37,12 +58,12 @@ impl Framebuffer {
         }
     }
 
-    /// Fill a rectangle, clipped to the framebuffer.
+    /// Fill a rectangle, clipped to the framebuffer and the active clip.
     pub fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, color: u32) {
-        let x0 = x.max(0);
-        let y0 = y.max(0);
-        let x1 = (x.saturating_add(w)).min(self.width);
-        let y1 = (y.saturating_add(h)).min(self.height);
+        let x0 = x.max(self.clip[0]);
+        let y0 = y.max(self.clip[1]);
+        let x1 = (x.saturating_add(w)).min(self.clip[2]);
+        let y1 = (y.saturating_add(h)).min(self.clip[3]);
         if x1 <= x0 || y1 <= y0 {
             return;
         }
@@ -57,12 +78,12 @@ impl Framebuffer {
 
     /// Copy `source` into this framebuffer at (`x`, `y`), clipping both edges.
     pub fn blit_from(&mut self, source: &Framebuffer, x: i32, y: i32) {
-        let dest_x = x.max(0);
-        let dest_y = y.max(0);
-        let src_x = x.saturating_neg().max(0);
-        let src_y = y.saturating_neg().max(0);
-        let width = (source.width - src_x).min(self.width - dest_x).max(0);
-        let height = (source.height - src_y).min(self.height - dest_y).max(0);
+        let dest_x = x.max(self.clip[0]);
+        let dest_y = y.max(self.clip[1]);
+        let src_x = (self.clip[0] - x).max(0);
+        let src_y = (self.clip[1] - y).max(0);
+        let width = (source.width - src_x).min(self.clip[2] - dest_x).max(0);
+        let height = (source.height - src_y).min(self.clip[3] - dest_y).max(0);
         if width == 0 || height == 0 {
             return;
         }
@@ -191,6 +212,26 @@ mod tests {
         let adv = fb.draw_text(0, 0, "Hi", 0, 2, false, false);
         assert_eq!(adv, 32);
         assert!(fb.pixels.contains(&0));
+    }
+
+    #[test]
+    fn clip_limits_fills_and_can_be_reset() {
+        let mut fb = Framebuffer::new(10, 10);
+        fb.clear(0);
+        fb.set_clip(2, 2, 4, 4);
+        fb.fill_rect(0, 0, 10, 10, 0xFF0000);
+        assert_eq!(fb.get(1, 1), 0);
+        assert_eq!(fb.get(2, 2), 0xFF0000);
+        assert_eq!(fb.get(5, 5), 0xFF0000);
+        assert_eq!(fb.get(6, 6), 0);
+        fb.set_clip(2, 2, 1, 1);
+        assert_eq!(fb.clip(), [2, 2, 3, 3]);
+        fb.set_clip(0, 0, 1, 1);
+        assert_eq!(fb.clip(), [2, 2, 2, 2]);
+        fb.reset_clip();
+        fb.fill_rect(0, 0, 10, 10, 0x00FF00);
+        assert_eq!(fb.get(0, 0), 0x00FF00);
+        assert_eq!(fb.get(9, 9), 0x00FF00);
     }
 
     #[test]

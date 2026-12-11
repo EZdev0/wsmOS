@@ -21,8 +21,11 @@
 //! | `layout`   | block / inline / list / table layout engine                    |
 //! | `raster`   | software rasterizer (XRGB framebuffer)                         |
 //! | `font`     | 8x8 bitmap font access                                         |
-//! | `input`    | PS/2 set-1 keyboard decoder (shift, caps, extended keys)       |
-//! | `terminal` | bounded scrollback, line editor, shell markers, local page     |
+//! | `input`    | PS/2 set-1 keyboard decoder (shift, ctrl, alt, extended keys)  |
+//! | `terminal` | bounded scrollback, line editor, history recall, local page    |
+//! | `wm`       | window stack, focus, minimize, maximize, keyboard move/resize  |
+//! | `apps`     | application manifest and launcher filtering                    |
+//! | `theme`    | accent, wallpaper, and motion settings                         |
 //! | `browser`  | page model, history, hit-testing, built-in `about:` pages      |
 //! | `vfs`      | in-memory virtual file system with (de)serialisation           |
 //! | `sched`    | preemptive priority round-robin scheduler model                |
@@ -33,6 +36,7 @@
 
 extern crate alloc;
 
+pub mod apps;
 pub mod browser;
 pub mod css;
 pub mod desktop;
@@ -48,8 +52,10 @@ pub mod sched;
 pub mod shell;
 pub mod style;
 pub mod terminal;
+pub mod theme;
 pub mod url;
 pub mod vfs;
+pub mod wm;
 
 /// Version string shown by `uname` and the about pages.
 pub const VERSION: &str = "0.1.0";

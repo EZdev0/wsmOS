@@ -101,6 +101,7 @@ impl Page {
     }
 
     pub fn paint(&self, fb: &mut Framebuffer, scroll_y: i32) {
+        fb.reset_clip();
         fb.clear(self.bg);
         for item in &self.layout.items {
             match item {
@@ -122,6 +123,51 @@ impl Page {
                 }
             }
         }
+    }
+
+    /// Paint this document into a rectangle of another framebuffer.
+    ///
+    /// The compositor uses this to place the focused window's page inside its
+    /// window. The clip keeps every glyph inside the content area, and the
+    /// background is painted only inside that area.
+    pub fn paint_clipped(
+        &self,
+        fb: &mut Framebuffer,
+        scroll_y: i32,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+    ) {
+        fb.set_clip(x, y, w, h);
+        fb.fill_rect(x, y, w, h, self.bg);
+        for item in &self.layout.items {
+            match item {
+                Item::Rect {
+                    x: ix,
+                    y: iy,
+                    w: iw,
+                    h: ih,
+                    color,
+                } => fb.fill_rect(x + *ix, y + *iy - scroll_y, *iw, *ih, *color),
+                Item::Text {
+                    x: ix,
+                    y: iy,
+                    text,
+                    color,
+                    scale,
+                    bold,
+                    italic,
+                } => {
+                    let sy = y + *iy - scroll_y;
+                    if sy + 8 * scale < y || sy > y + h {
+                        continue;
+                    }
+                    fb.draw_text(x + *ix, sy, text, *color, *scale, *bold, *italic);
+                }
+            }
+        }
+        fb.reset_clip();
     }
 
     /// Return the (resolved) link target at a document coordinate.

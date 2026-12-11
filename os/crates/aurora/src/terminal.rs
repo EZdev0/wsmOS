@@ -13,11 +13,15 @@ use alloc::vec::Vec;
 const MAX_LINES: usize = 64;
 /// Maximum typed command length.
 const MAX_INPUT: usize = 120;
+/// Maximum recalled commands kept in the terminal.
+const MAX_HISTORY: usize = 64;
 
 #[derive(Debug, Clone, Default)]
 pub struct Terminal {
     lines: Vec<String>,
     input: String,
+    history: Vec<String>,
+    history_pos: usize,
 }
 
 impl Terminal {
@@ -44,14 +48,67 @@ impl Terminal {
         self.input.pop();
     }
 
+    pub fn input(&self) -> &str {
+        &self.input
+    }
+
+    /// Replace the whole line, used by completion.
+    pub fn set_input(&mut self, text: &str) {
+        self.input.clear();
+        for c in text.chars().take(MAX_INPUT) {
+            if !c.is_control() {
+                self.input.push(c);
+            }
+        }
+        self.history_pos = self.history.len();
+    }
+
+    /// Ctrl+U: drop the current line without touching the scrollback.
+    pub fn kill_line(&mut self) {
+        self.input.clear();
+        self.history_pos = self.history.len();
+    }
+
+    /// Recall the previous command. Repeats stop at the oldest entry.
+    pub fn recall_up(&mut self) -> bool {
+        if self.history.is_empty() {
+            return false;
+        }
+        if self.history_pos > 0 {
+            self.history_pos -= 1;
+        }
+        self.input = self.history[self.history_pos].clone();
+        true
+    }
+
+    /// Recall the next command; past the newest entry the line becomes empty.
+    pub fn recall_down(&mut self) -> bool {
+        if self.history_pos + 1 >= self.history.len() {
+            self.history_pos = self.history.len();
+            self.input.clear();
+            return false;
+        }
+        self.history_pos += 1;
+        self.input = self.history[self.history_pos].clone();
+        true
+    }
+
     /// Echo the current line and return the trimmed command, if it is not empty.
     pub fn submit(&mut self, prompt: &str) -> Option<String> {
         let line = core::mem::take(&mut self.input);
         self.push_line(&format!("{}{}", prompt, line));
         let trimmed = line.trim().to_string();
+        self.history_pos = self.history.len();
         if trimmed.is_empty() {
             None
         } else {
+            if self.history.last().map(|last| last.as_str()) != Some(trimmed.as_str()) {
+                self.history.push(trimmed.clone());
+                if self.history.len() > MAX_HISTORY {
+                    self.history.remove(0);
+                }
+            }
+            self.history_pos = self.history.len();
             Some(trimmed)
         }
     }
@@ -198,6 +255,52 @@ mod tests {
         assert!(html.contains("&quot;quote&quot;"));
         assert!(html.contains("p$ &lt;b&gt;_"));
         assert!(!html.contains("<script>"));
+    }
+
+    #[test]
+    fn history_recalls_old_commands_and_stops_at_the_edges() {
+        let mut t = Terminal::new();
+        for command in ["help", "calc 1", "ps"] {
+            for c in command.chars() {
+                t.type_char(c);
+            }
+            assert_eq!(t.submit("p$ "), Some(command.to_string()));
+        }
+        assert!(t.recall_up());
+        assert_eq!(t.input(), "ps");
+        assert!(t.recall_up());
+        assert_eq!(t.input(), "calc 1");
+        assert!(t.recall_up());
+        assert_eq!(t.input(), "help");
+        assert!(t.recall_up());
+        assert_eq!(t.input(), "help");
+        assert!(t.recall_down());
+        assert_eq!(t.input(), "calc 1");
+        assert!(t.recall_down());
+        assert_eq!(t.input(), "ps");
+        assert!(!t.recall_down());
+        assert_eq!(t.input(), "");
+        // A duplicate command is not stored twice in a row.
+        t.history.clear();
+        t.history_pos = 0;
+        t.set_input("ps");
+        t.submit("p$ ");
+        t.set_input("ps");
+        t.submit("p$ ");
+        assert_eq!(t.history.len(), 1);
+    }
+
+    #[test]
+    fn kill_line_and_set_input_are_bounded() {
+        let mut t = Terminal::new();
+        for c in "do not keep".chars() {
+            t.type_char(c);
+        }
+        t.kill_line();
+        assert_eq!(t.input(), "");
+        let long: String = core::iter::repeat_n('x', MAX_INPUT + 10).collect();
+        t.set_input(&long);
+        assert_eq!(t.input().len(), MAX_INPUT);
     }
 
     #[test]

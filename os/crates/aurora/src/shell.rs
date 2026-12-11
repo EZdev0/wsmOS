@@ -4,6 +4,7 @@
 
 use crate::mem::{FrameAllocator, FRAME_SIZE};
 use crate::sched::Scheduler;
+use crate::theme::Theme;
 use crate::vfs::{normalize, Vfs};
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -16,6 +17,14 @@ pub const OPEN_PREFIX: &str = "\u{1b}open:";
 /// Output that tells a terminal to clear its screen.
 pub const CLEAR: &str = "\u{c}";
 
+/// A browser bookmark. It lives in the shared core so the WASM host, the
+/// kernel, and the tests use one model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bookmark {
+    pub title: String,
+    pub url: String,
+}
+
 pub struct Os {
     pub vfs: Vfs,
     pub sched: Scheduler,
@@ -23,6 +32,10 @@ pub struct Os {
     pub cwd: String,
     pub hostname: String,
     pub history: Vec<String>,
+    pub theme: Theme,
+    pub bookmarks: Vec<Bookmark>,
+    /// Last URL passed to `open`, used by `bookmark` without an argument.
+    pub last_url: String,
     kernel_frames: usize,
 }
 
@@ -58,6 +71,9 @@ impl Os {
             cwd: "/home/user".to_string(),
             hostname: "aurora".to_string(),
             history: Vec::new(),
+            theme: Theme::default(),
+            bookmarks: Vec::new(),
+            last_url: "about:home".to_string(),
             kernel_frames,
         }
     }
@@ -320,11 +336,168 @@ impl Os {
                 Err(e) => format!("calc: {}\n", e),
             },
             "open" | "browse" => match rest.first() {
-                Some(u) => format!("{}{}\n", OPEN_PREFIX, u),
+                Some(u) => {
+                    self.last_url = u.clone();
+                    format!("{}{}\n", OPEN_PREFIX, u)
+                }
                 None => "usage: open URL\n".to_string(),
             },
+            "theme" => {
+                if rest.is_empty() {
+                    return self.theme.describe() + "\n";
+                }
+                let mut out = String::new();
+                for word in rest {
+                    if !self.theme.set(&word.to_ascii_lowercase()) {
+                        out.push_str(&format!("theme: unknown setting: {}\n", word));
+                    }
+                }
+                out.push_str(&self.theme.describe());
+                out.push('\n');
+                out
+            }
+            "bookmark" => {
+                let url = rest
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| self.last_url.clone());
+                let title = if rest.len() > 1 {
+                    rest[1..].join(" ")
+                } else {
+                    url.clone()
+                };
+                if self.bookmarks.iter().any(|b| b.url == url) {
+                    format!("bookmark: already saved: {}\n", url)
+                } else {
+                    self.bookmarks.push(Bookmark {
+                        title,
+                        url: url.clone(),
+                    });
+                    format!("bookmark: saved {}\n", url)
+                }
+            }
+            "bookmarks" => {
+                if self.bookmarks.is_empty() {
+                    "no bookmarks (try `bookmark about:home`)\n".to_string()
+                } else {
+                    let mut out = String::new();
+                    for (index, bookmark) in self.bookmarks.iter().enumerate() {
+                        out.push_str(&format!(
+                            "{:>2}  {}  {}\n",
+                            index + 1,
+                            bookmark.url,
+                            bookmark.title
+                        ));
+                    }
+                    out
+                }
+            }
+            "tree" => {
+                let path = rest.first().map(|s| s.as_str()).unwrap_or(".");
+                let target = normalize(&self.cwd, path);
+                if !self.vfs.is_dir(&target) {
+                    return format!("tree: {}: Not a directory\n", path);
+                }
+                let mut out = format!("{}\n", target);
+                self.tree_into(&mut out, &target, "", 0);
+                out
+            }
+            "stat" => match rest.first() {
+                Some(name) => {
+                    let path = normalize(&self.cwd, name);
+                    if self.vfs.is_dir(&path) {
+                        let children = self.vfs.list(&path).map(|l| l.len()).unwrap_or(0);
+                        format!("Path: {}\nType: directory\nChildren: {}\n", path, children)
+                    } else {
+                        match self.vfs.read(&path) {
+                            Ok(data) => format!(
+                                "Path: {}\nType: file\nSize: {} bytes\nLines: {}\n",
+                                path,
+                                data.len(),
+                                String::from_utf8_lossy(data).lines().count()
+                            ),
+                            Err(e) => format!("stat: {}: {}\n", name, e.message()),
+                        }
+                    }
+                }
+                None => "usage: stat PATH\n".to_string(),
+            },
+            "storage" => format!(
+                "vfs: {} entries, {} bytes in files, {} frames free ({} KiB)\n",
+                self.vfs.count(),
+                self.vfs.total_bytes(),
+                self.frames.free_frames(),
+                self.frames.free_frames() * (FRAME_SIZE / 1024)
+            ),
             other => format!("{}: command not found (try `help`)\n", other),
         }
+    }
+
+    /// Append a depth-bounded tree below `path`.
+    fn tree_into(&self, out: &mut String, path: &str, prefix: &str, depth: usize) {
+        if depth > 5 {
+            out.push_str(prefix);
+            out.push_str("...\n");
+            return;
+        }
+        let entries = match self.vfs.list(path) {
+            Ok(entries) => entries,
+            Err(_) => return,
+        };
+        for (index, entry) in entries.iter().enumerate() {
+            let last = index + 1 == entries.len();
+            out.push_str(prefix);
+            out.push_str(if last { "`-- " } else { "|-- " });
+            out.push_str(&entry.name);
+            if entry.is_dir {
+                out.push('/');
+            }
+            out.push('\n');
+            if entry.is_dir {
+                let child = alloc::format!("{}/{}", path.trim_end_matches('/'), entry.name);
+                let next = alloc::format!("{}{}", prefix, if last { "    " } else { "|   " });
+                self.tree_into(out, &child, &next, depth + 1);
+            }
+        }
+    }
+
+    /// Complete the last token from the shell command list or the VFS.
+    /// Returns `None` when nothing matches or several candidates match.
+    pub fn complete(&self, input: &str) -> Option<String> {
+        if !input.contains(' ') {
+            let prefix = input;
+            let mut matches = COMMANDS.iter().filter(|c| c.starts_with(prefix));
+            let first = *matches.next()?;
+            if matches.next().is_some() {
+                return None;
+            }
+            return Some((*first).to_string());
+        }
+        let split = input.rfind(' ')?;
+        let (head, tail) = (&input[..=split], &input[split + 1..]);
+        let (dir_part, base) = match tail.rfind('/') {
+            Some(index) => (&tail[..=index], &tail[index + 1..]),
+            None => ("", tail),
+        };
+        let dir_path = normalize(&self.cwd, if dir_part.is_empty() { "." } else { dir_part });
+        let entries = self.vfs.list(&dir_path).ok()?;
+        let mut hit: Option<(String, bool)> = None;
+        for entry in entries {
+            if entry.name.starts_with(base) && entry.name != base {
+                if hit.is_some() {
+                    return None;
+                }
+                hit = Some((entry.name, entry.is_dir));
+            }
+        }
+        let (name, is_dir) = hit?;
+        Some(alloc::format!(
+            "{}{}{}{}",
+            head,
+            dir_part,
+            name,
+            if is_dir { "/" } else { "" }
+        ))
     }
 
     fn cmd_ls(&self, rest: &[String]) -> String {
@@ -400,6 +573,45 @@ impl Os {
     }
 }
 
+/// Command names used by Tab completion. Keep this list in sync with `exec`.
+pub const COMMANDS: [&str; 35] = [
+    "help",
+    "echo",
+    "clear",
+    "pwd",
+    "whoami",
+    "hostname",
+    "uname",
+    "uptime",
+    "history",
+    "cd",
+    "ls",
+    "cat",
+    "head",
+    "wc",
+    "mkdir",
+    "touch",
+    "rm",
+    "write",
+    "append",
+    "cp",
+    "mv",
+    "ps",
+    "spawn",
+    "kill",
+    "free",
+    "df",
+    "storage",
+    "calc",
+    "open",
+    "browse",
+    "bookmark",
+    "bookmarks",
+    "theme",
+    "tree",
+    "stat",
+];
+
 const HELP: &str = "Aurora shell - built-in commands:
   help                     this text
   ls [-l] [PATH]           list directory      cd [PATH] / pwd
@@ -407,12 +619,16 @@ const HELP: &str = "Aurora shell - built-in commands:
   mkdir [-p] DIR...        make directories    touch FILE... / rm [-r] PATH...
   write FILE TEXT...       overwrite file      append FILE TEXT...
   cp SRC DST / mv SRC DST  copy / move
+  tree [PATH] / stat PATH  directory tree / one entry
   ps                       process table       spawn NAME [PRIO] [TICKS]
   kill PID                 terminate process   free  (physical frames)
-  uname [-a] / uptime / hostname / whoami / history / df
+  uname [-a] / uptime / hostname / whoami / history / df / storage
   calc EXPR                integer calculator, e.g. calc (2+3)*4
-  open URL                 open a page in the browser
+  open URL / bookmark [URL] / bookmarks
+  theme [lime|cyan|amber|violet|field|grid|noir|motion|still]
   clear                    clear the screen
+  window keys: F1-F6 open  Alt+Tab cycle  Ctrl+K launcher  Ctrl+T theme
+               Ctrl+M minimize  Ctrl+W close  Ctrl+Space maximize  Alt+arrows move
 ";
 
 /// Split a command line into arguments, honouring single and double quotes.
@@ -615,6 +831,65 @@ mod tests {
         assert_eq!(os.frames.free_frames(), free0);
         assert!(os.exec("kill 1").contains("refusing"));
         assert!(os.exec("kill 99").contains("No such process"));
+    }
+
+    #[test]
+    fn theme_and_bookmark_commands_are_stateful() {
+        let mut os = Os::new(8192);
+        assert!(os.exec("theme").contains("accent=lime"));
+        assert!(os
+            .exec("theme cyan grid still")
+            .contains("accent=cyan wallpaper=grid motion=off"));
+        assert!(os.exec("theme rainbow").contains("unknown setting"));
+        os.exec("open about:home");
+        assert!(os.exec("bookmark").contains("saved about:home"));
+        assert!(os.exec("bookmark about:home").contains("already saved"));
+        assert!(os
+            .exec("bookmark about:features Docs")
+            .contains("saved about:features"));
+        let list = os.exec("bookmarks");
+        assert!(list.contains("about:home") && list.contains("about:features"));
+        assert_eq!(os.bookmarks.len(), 2);
+        assert_eq!(os.bookmarks[1].title, "Docs");
+    }
+
+    #[test]
+    fn tree_stat_and_storage_read_real_entries() {
+        let mut os = Os::new(8192);
+        let tree = os.exec("tree /etc");
+        assert!(tree.starts_with("/etc\n"), "{tree}");
+        assert!(
+            tree.contains("|-- os-release") || tree.contains("`-- os-release"),
+            "{tree}"
+        );
+        let stat = os.exec("stat /etc/hostname");
+        assert!(stat.contains("Type: file"));
+        assert!(stat.contains("Size: 7 bytes"));
+        assert!(os.exec("stat /etc").contains("Type: directory"));
+        assert!(os.exec("stat /nope").contains("No such file"));
+        assert!(os.exec("tree /nope").contains("Not a directory"));
+        let storage = os.exec("storage");
+        assert!(storage.contains("vfs:") && storage.contains("frames free"));
+    }
+
+    #[test]
+    fn completion_matches_commands_and_paths() {
+        let mut os = Os::new(8192);
+        assert_eq!(os.complete("cal").as_deref(), Some("calc"));
+        assert_eq!(os.complete("b"), None);
+        assert_eq!(os.complete("cat wel").as_deref(), Some("cat welcome.txt"));
+        assert_eq!(os.complete("ls /et").as_deref(), Some("ls /etc/"));
+        assert_eq!(
+            os.complete("cat /etc/host").as_deref(),
+            Some("cat /etc/hostname")
+        );
+        assert_eq!(os.complete("cat /etc/"), None);
+        assert_eq!(os.complete(""), None);
+        os.exec("write /tmp/only-one value");
+        assert_eq!(
+            os.complete("cat /tmp/only").as_deref(),
+            Some("cat /tmp/only-one")
+        );
     }
 
     #[test]

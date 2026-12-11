@@ -33,8 +33,8 @@ the previous deployment. The new host requested `aurora.wasm` with no version
 query, so the cache key was unchanged. The host also set `api` before it
 validated the required exports, and `ready()` tested only for `api`.
 
-**Fix.** `host.js` now fetches `aurora.wasm?v=3`, the same version as its script
-tag. `ready()` uses a `started` flag that is set only after `desktop_init` and
+**Fix.** `host.js` now fetches the local module with the version in
+`ASSET_VERSION`, the same version as its script tag. `ready()` uses a `started` flag that is set only after `desktop_init` and
 the export check succeed, and a failed start clears `api`. `check_repo.py` now
 requires the versioned module URL in the host.
 

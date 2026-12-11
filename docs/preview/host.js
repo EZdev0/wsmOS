@@ -14,12 +14,14 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const VFS_KEY = "wsmo.vfs.v1";
 const THEME_KEY = "wsmo.theme.v1";
+const ASSET_VERSION = "3";
 let api = null;
 let dirty = true;
 let lastDraw = 0;
 let lastTheme = "";
 let persistTimer = 0;
 let booted = false;
+let started = false;
 
 function memory() {
   return new Uint8Array(api.memory.buffer);
@@ -251,7 +253,9 @@ function installInput() {
 async function start() {
   try {
     resize();
-    const response = await fetch("aurora.wasm");
+    // A versioned URL avoids a stale module from a previous deployment in the
+    // browser or CDN cache. It is still the same local file.
+    const response = await fetch("aurora.wasm?v=" + ASSET_VERSION);
     if (!response.ok) throw new Error("HTTP " + response.status);
     const module = await WebAssembly.instantiate(await response.arrayBuffer(), {});
     api = module.instance.exports;
@@ -259,12 +263,14 @@ async function start() {
       if (typeof api[name] !== "function") throw new Error("the module is missing " + name + "; run make preview");
     }
     api.desktop_init(canvas.width, canvas.height);
+    started = true;
     restoreFiles();
     restoreTheme();
     api.os_tick(50);
     installInput();
     schedule();
   } catch (error) {
+    api = null;
     boot.textContent = "The desktop did not start: " + error.message +
       ". Build it with make preview and serve this folder over HTTP.";
     boot.style.color = "#ff9acb";
@@ -277,7 +283,7 @@ window.__wsmo = {
     return status();
   },
   ready: function () {
-    return !!api;
+    return started;
   }
 };
 

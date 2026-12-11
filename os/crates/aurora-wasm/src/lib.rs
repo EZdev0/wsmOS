@@ -102,9 +102,11 @@ pub extern "C" fn aur_alloc(len: usize) -> *mut u8 {
 }
 
 #[no_mangle]
-pub extern "C" fn aur_free(ptr: *mut u8, len: usize) {
-    // SAFETY: pairs with `aur_alloc`, which created a Vec with capacity max(len,1).
-    unsafe { drop(Vec::from_raw_parts(ptr, 0, len.max(1))) }
+/// # Safety
+/// `ptr` and `len` must be exactly the pair returned by `aur_alloc`.
+pub unsafe extern "C" fn aur_free(ptr: *mut u8, len: usize) {
+    // SAFETY: the caller contract requires the original `aur_alloc` pair.
+    drop(Vec::from_raw_parts(ptr, 0, len.max(1)))
 }
 
 #[no_mangle]
@@ -161,7 +163,14 @@ pub extern "C" fn os_stats_json() -> i32 {
         if i > 0 {
             o.push(',');
         }
-        o.push_str(&format!("{{\"pid\":{},\"pri\":{},\"state\":\"{}\",\"ticks\":{},\"kib\":{},\"name\":", p.pid, p.priority, p.state.as_str(), p.cpu_ticks, p.frames.len() as u64 * k));
+        o.push_str(&format!(
+            "{{\"pid\":{},\"pri\":{},\"state\":\"{}\",\"ticks\":{},\"kib\":{},\"name\":",
+            p.pid,
+            p.priority,
+            p.state.as_str(),
+            p.cpu_ticks,
+            p.frames.len() as u64 * k
+        ));
         json_str(&mut o, &p.name);
         o.push('}');
     }
@@ -262,7 +271,14 @@ pub extern "C" fn url_resolve(bp: *const u8, bl: usize, rp: *const u8, rl: usize
 #[no_mangle]
 pub extern "C" fn url_parse(ptr: *const u8, len: usize) -> i32 {
     match Url::parse(s(ptr, len)) {
-        Ok(u) => ret_str(&format!("{}\n{}\n{}\n{}\n{}", u.scheme, u.host, u.port, u.is_tls() as u8, u)),
+        Ok(u) => ret_str(&format!(
+            "{}\n{}\n{}\n{}\n{}",
+            u.scheme,
+            u.host,
+            u.port,
+            u.is_tls() as u8,
+            u
+        )),
         Err(_) => -1,
     }
 }
@@ -295,7 +311,10 @@ pub extern "C" fn http_response(ptr: *const u8, len: usize) -> i32 {
 #[no_mangle]
 pub extern "C" fn http_header(ptr: *const u8, len: usize) -> i32 {
     let name = s(ptr, len).to_ascii_lowercase();
-    let v = st().response.as_ref().and_then(|r| r.header(&name).map(|v| v.to_string()));
+    let v = st()
+        .response
+        .as_ref()
+        .and_then(|r| r.header(&name).map(|v| v.to_string()));
     match v {
         Some(v) => ret_str(&v),
         None => -1,
@@ -365,12 +384,18 @@ pub extern "C" fn br_title(id: u32) -> i32 {
 
 #[no_mangle]
 pub extern "C" fn br_css_count(id: u32) -> i32 {
-    br(id).and_then(|b| b.page.as_ref().map(|p| p.stylesheet_urls.len() as i32)).unwrap_or(0)
+    br(id)
+        .and_then(|b| b.page.as_ref().map(|p| p.stylesheet_urls.len() as i32))
+        .unwrap_or(0)
 }
 
 #[no_mangle]
 pub extern "C" fn br_css_url(id: u32, i: u32) -> i32 {
-    let u = br(id).and_then(|b| b.page.as_ref().and_then(|p| p.stylesheet_urls.get(i as usize).cloned()));
+    let u = br(id).and_then(|b| {
+        b.page
+            .as_ref()
+            .and_then(|p| p.stylesheet_urls.get(i as usize).cloned())
+    });
     match u {
         Some(u) => ret_str(&u),
         None => -1,
@@ -402,7 +427,12 @@ pub extern "C" fn br_render(id: u32, width: i32, height: i32, scroll: i32) -> *c
     let state = st();
     let (w, h) = (width.clamp(1, 4096), height.clamp(1, 4096));
     state.fb.resize(w, h);
-    match state.browsers.get_mut(id as usize).and_then(|b| b.as_mut()).and_then(|b| b.page.as_mut()) {
+    match state
+        .browsers
+        .get_mut(id as usize)
+        .and_then(|b| b.as_mut())
+        .and_then(|b| b.page.as_mut())
+    {
         Some(p) => {
             p.relayout(w);
             p.paint(&mut state.fb, scroll.max(0));

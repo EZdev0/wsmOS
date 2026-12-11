@@ -12,7 +12,10 @@ pub type NodeId = usize;
 #[derive(Debug, Clone)]
 pub enum NodeKind {
     Document,
-    Element { tag: String, attrs: Vec<(String, String)> },
+    Element {
+        tag: String,
+        attrs: Vec<(String, String)>,
+    },
     Text(String),
 }
 
@@ -31,17 +34,65 @@ pub struct Document {
 /// Maximum element nesting depth kept by the tree builder.
 pub const MAX_DEPTH: usize = 200;
 const VOID: &[&str] = &[
-    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr",
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
+    "track", "wbr",
 ];
 const RAW_TEXT: &[&str] = &["script", "style", "textarea", "title"];
-const HEAD_OK: &[&str] = &["title", "meta", "link", "style", "script", "base", "noscript", "template"];
+const HEAD_OK: &[&str] = &[
+    "title", "meta", "link", "style", "script", "base", "noscript", "template",
+];
 const P_CLOSERS: &[&str] = &[
-    "p", "div", "ul", "ol", "dl", "li", "h1", "h2", "h3", "h4", "h5", "h6", "table", "pre", "blockquote", "hr",
-    "form", "section", "article", "aside", "header", "footer", "nav", "main", "address", "fieldset", "figure",
+    "p",
+    "div",
+    "ul",
+    "ol",
+    "dl",
+    "li",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "table",
+    "pre",
+    "blockquote",
+    "hr",
+    "form",
+    "section",
+    "article",
+    "aside",
+    "header",
+    "footer",
+    "nav",
+    "main",
+    "address",
+    "fieldset",
+    "figure",
 ];
 const P_BOUNDARY: &[&str] = &[
-    "div", "td", "th", "li", "body", "html", "table", "section", "article", "blockquote", "ul", "ol", "main",
-    "aside", "header", "footer", "nav", "form", "button", "dd", "dt", "fieldset",
+    "div",
+    "td",
+    "th",
+    "li",
+    "body",
+    "html",
+    "table",
+    "section",
+    "article",
+    "blockquote",
+    "ul",
+    "ol",
+    "main",
+    "aside",
+    "header",
+    "footer",
+    "nav",
+    "form",
+    "button",
+    "dd",
+    "dt",
+    "fieldset",
 ];
 
 impl Default for Document {
@@ -52,12 +103,22 @@ impl Default for Document {
 
 impl Document {
     pub fn new() -> Self {
-        Document { nodes: vec![Node { kind: NodeKind::Document, parent: None, children: Vec::new() }] }
+        Document {
+            nodes: vec![Node {
+                kind: NodeKind::Document,
+                parent: None,
+                children: Vec::new(),
+            }],
+        }
     }
 
     fn push(&mut self, parent: NodeId, kind: NodeKind) -> NodeId {
         let id = self.nodes.len();
-        self.nodes.push(Node { kind, parent: Some(parent), children: Vec::new() });
+        self.nodes.push(Node {
+            kind,
+            parent: Some(parent),
+            children: Vec::new(),
+        });
         self.nodes[parent].children.push(id);
         id
     }
@@ -71,7 +132,10 @@ impl Document {
 
     pub fn attr(&self, id: NodeId, name: &str) -> Option<&str> {
         match &self.nodes[id].kind {
-            NodeKind::Element { attrs, .. } => attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str()),
+            NodeKind::Element { attrs, .. } => attrs
+                .iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.as_str()),
             _ => None,
         }
     }
@@ -99,7 +163,9 @@ impl Document {
 
     /// All elements with the given tag in document order.
     pub fn find_all(&self, tag: &str) -> Vec<NodeId> {
-        (0..self.nodes.len()).filter(|&i| self.tag(i) == Some(tag)).collect()
+        (0..self.nodes.len())
+            .filter(|&i| self.tag(i) == Some(tag))
+            .collect()
     }
 
     pub fn title(&self) -> Option<String> {
@@ -139,7 +205,10 @@ impl Document {
                         .next()
                         .unwrap_or("")
                         .to_ascii_lowercase();
-                    if let Some(pos) = stack.iter().rposition(|&s| doc.tag(s) == Some(name.as_str())) {
+                    if let Some(pos) = stack
+                        .iter()
+                        .rposition(|&s| doc.tag(s) == Some(name.as_str()))
+                    {
                         if pos > 0 {
                             stack.truncate(pos);
                         }
@@ -186,7 +255,12 @@ fn flush_text(doc: &mut Document, stack: &[NodeId], raw: &mut String) {
     doc.push(top, NodeKind::Text(text));
 }
 
-fn pop_to(stack: &mut Vec<NodeId>, doc: &Document, pos_tag_filter: impl Fn(&str) -> bool, stop: &[&str]) {
+fn pop_to(
+    stack: &mut Vec<NodeId>,
+    doc: &Document,
+    pos_tag_filter: impl Fn(&str) -> bool,
+    stop: &[&str],
+) {
     // Find nearest matching element above a boundary and pop it (and everything above).
     for idx in (1..stack.len()).rev() {
         let t = doc.tag(stack[idx]).unwrap_or("");
@@ -257,7 +331,7 @@ fn parse_start_tag(doc: &mut Document, stack: &mut Vec<NodeId>, html: &str, star
     }
 
     // Structural tags are never duplicated.
-    if matches!(tag.as_str(), "html" | "head" | "body") && doc.find_all(&tag).len() > 0 {
+    if matches!(tag.as_str(), "html" | "head" | "body") && !doc.find_all(&tag).is_empty() {
         return j;
     }
     if tag == "body" {
@@ -272,8 +346,18 @@ fn parse_start_tag(doc: &mut Document, stack: &mut Vec<NodeId>, html: &str, star
 
     // Implied end tags.
     match tag.as_str() {
-        "li" => pop_to(stack, doc, |t| t == "li", &["ul", "ol", "div", "td", "table"]),
-        "dd" | "dt" => pop_to(stack, doc, |t| t == "dd" || t == "dt", &["dl", "div", "table"]),
+        "li" => pop_to(
+            stack,
+            doc,
+            |t| t == "li",
+            &["ul", "ol", "div", "td", "table"],
+        ),
+        "dd" | "dt" => pop_to(
+            stack,
+            doc,
+            |t| t == "dd" || t == "dt",
+            &["dl", "div", "table"],
+        ),
         "td" | "th" => pop_to(stack, doc, |t| t == "td" || t == "th", &["tr", "table"]),
         "tr" => pop_to(stack, doc, |t| t == "tr", &["table"]),
         "option" => pop_to(stack, doc, |t| t == "option", &["select"]),
@@ -284,7 +368,13 @@ fn parse_start_tag(doc: &mut Document, stack: &mut Vec<NodeId>, html: &str, star
     }
 
     let parent = *stack.last().unwrap_or(&0);
-    let id = doc.push(parent, NodeKind::Element { tag: tag.clone(), attrs });
+    let id = doc.push(
+        parent,
+        NodeKind::Element {
+            tag: tag.clone(),
+            attrs,
+        },
+    );
 
     if RAW_TEXT.contains(&tag.as_str()) {
         let close = {
@@ -296,7 +386,11 @@ fn parse_start_tag(doc: &mut Document, stack: &mut Vec<NodeId>, html: &str, star
         let end = find_ci(b, j, &close).unwrap_or(n);
         let content = &html[j..end];
         if !content.is_empty() {
-            let text = if tag == "title" || tag == "textarea" { decode_entities(content) } else { content.to_string() };
+            let text = if tag == "title" || tag == "textarea" {
+                decode_entities(content)
+            } else {
+                content.to_string()
+            };
             doc.push(id, NodeKind::Text(text));
         }
         return find_bytes(b, end, b">").map(|p| p + 1).unwrap_or(n);
@@ -329,15 +423,20 @@ pub fn decode_entities(s: &str) -> String {
     while let Some(p) = rest.find('&') {
         out.push_str(&rest[..p]);
         rest = &rest[p..];
-        let semi = rest.char_indices().take(12).find(|&(_, c)| c == ';').map(|(i, _)| i);
+        let semi = rest
+            .char_indices()
+            .take(12)
+            .find(|&(_, c)| c == ';')
+            .map(|(i, _)| i);
         let decoded = semi.and_then(|e| {
             let name = &rest[1..e];
             let ch = if let Some(num) = name.strip_prefix('#') {
-                let code = if let Some(hex) = num.strip_prefix('x').or_else(|| num.strip_prefix('X')) {
-                    u32::from_str_radix(hex, 16).ok()
-                } else {
-                    num.parse::<u32>().ok()
-                };
+                let code =
+                    if let Some(hex) = num.strip_prefix('x').or_else(|| num.strip_prefix('X')) {
+                        u32::from_str_radix(hex, 16).ok()
+                    } else {
+                        num.parse::<u32>().ok()
+                    };
                 code.and_then(char::from_u32)
             } else {
                 named_entity(name)
@@ -446,7 +545,8 @@ mod tests {
 
     #[test]
     fn raw_text_elements() {
-        let d = Document::parse("<style>a > b { x: '<p>' }</style><script>if (a<b) {}</script><p>ok");
+        let d =
+            Document::parse("<style>a > b { x: '<p>' }</style><script>if (a<b) {}</script><p>ok");
         assert_eq!(d.find_all("p").len(), 1);
         let s = d.find_all("style")[0];
         assert!(d.text_content(s).contains("<p>"));
@@ -460,7 +560,10 @@ mod tests {
 
     #[test]
     fn entities() {
-        assert_eq!(decode_entities("a &lt;b&gt; &#65;&#x42; &unknown; &amp"), "a <b> AB &unknown; &amp");
+        assert_eq!(
+            decode_entities("a &lt;b&gt; &#65;&#x42; &unknown; &amp"),
+            "a <b> AB &unknown; &amp"
+        );
     }
 
     #[test]

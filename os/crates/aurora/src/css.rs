@@ -108,11 +108,21 @@ impl Stylesheet {
             };
             let close = skip_block(b, open);
             let prelude = &css[i..open];
-            let body_end = if close > open + 1 && b[close - 1] == b'}' { close - 1 } else { close };
+            let body_end = if close > open + 1 && b[close - 1] == b'}' {
+                close - 1
+            } else {
+                close
+            };
             let body = &css[open + 1..body_end.min(css.len()).max(open + 1)];
-            let selectors: Vec<Selector> = prelude.split(',').filter_map(|s| parse_selector(s.trim())).collect();
+            let selectors: Vec<Selector> = prelude
+                .split(',')
+                .filter_map(|s| parse_selector(s.trim()))
+                .collect();
             if !selectors.is_empty() {
-                rules.push(Rule { selectors, decls: parse_declarations(body) });
+                rules.push(Rule {
+                    selectors,
+                    decls: parse_declarations(body),
+                });
             }
             i = close;
         }
@@ -170,7 +180,11 @@ pub fn parse_declarations(s: &str) -> Vec<Decl> {
                 important = true;
             }
             if !name.is_empty() && !value.is_empty() && !name.starts_with("--") {
-                out.push(Decl { name, value, important });
+                out.push(Decl {
+                    name,
+                    value,
+                    important,
+                });
             }
         }
     }
@@ -216,7 +230,9 @@ pub fn parse_selector(s: &str) -> Option<Selector> {
                 has_cur = false;
                 comb = Comb::Descendant;
             }
-            while i < chars.len() && (chars[i].is_whitespace() || matches!(chars[i], '>' | '+' | '~')) {
+            while i < chars.len()
+                && (chars[i].is_whitespace() || matches!(chars[i], '>' | '+' | '~'))
+            {
                 match chars[i] {
                     '>' => comb = Comb::Child,
                     '+' | '~' => never = true,
@@ -433,7 +449,12 @@ fn compound_matches(c: &Compound, doc: &Document, node: NodeId) -> bool {
         }
     }
     let element_siblings = |p: NodeId| -> Vec<NodeId> {
-        doc.nodes[p].children.iter().copied().filter(|&k| doc.tag(k).is_some()).collect()
+        doc.nodes[p]
+            .children
+            .iter()
+            .copied()
+            .filter(|&k| doc.tag(k).is_some())
+            .collect()
     };
     if c.first_child || c.last_child {
         match doc.parent(node) {
@@ -475,7 +496,9 @@ mod tests {
 
     #[test]
     fn declarations_with_urls() {
-        let d = parse_declarations("background: url(data:image/png;base64,AA==) red; --x: 1; color:blue");
+        let d = parse_declarations(
+            "background: url(data:image/png;base64,AA==) red; --x: 1; color:blue",
+        );
         assert_eq!(d.len(), 2);
         assert_eq!(d[1].value, "blue");
     }

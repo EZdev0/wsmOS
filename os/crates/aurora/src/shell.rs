@@ -37,7 +37,13 @@ impl Os {
         for _ in 0..kernel_frames {
             frames.alloc();
         }
-        for (name, prio, pages) in [("init", 0u8, 2usize), ("compositor", 4, 8), ("netd", 4, 4), ("shell", 4, 4), ("browser", 4, 16)] {
+        for (name, prio, pages) in [
+            ("init", 0u8, 2usize),
+            ("compositor", 4, 8),
+            ("netd", 4, 4),
+            ("shell", 4, 4),
+            ("browser", 4, 16),
+        ] {
             let f: Vec<usize> = (0..pages).filter_map(|_| frames.alloc()).collect();
             let pid = sched.spawn(name, prio, None, f);
             if name == "init" {
@@ -100,15 +106,33 @@ impl Os {
             "hostname" => format!("{}\n", self.hostname),
             "uname" => {
                 if rest.first().map(|s| s.as_str()) == Some("-a") {
-                    format!("Aurora {} {} {} (Rust, no_std)\n", self.hostname, crate::VERSION, "x86_64/wasm32")
+                    format!(
+                        "Aurora {} {} {} (Rust, no_std)\n",
+                        self.hostname,
+                        crate::VERSION,
+                        "x86_64/wasm32"
+                    )
                 } else {
                     "Aurora\n".to_string()
                 }
             }
-            "uptime" => format!("up {}s, {} ticks, {} context switches\n", self.uptime_secs(), self.sched.ticks, self.sched.context_switches),
-            "history" => self.history.iter().enumerate().map(|(i, h)| format!("{:4}  {}\n", i + 1, h)).collect(),
+            "uptime" => format!(
+                "up {}s, {} ticks, {} context switches\n",
+                self.uptime_secs(),
+                self.sched.ticks,
+                self.sched.context_switches
+            ),
+            "history" => self
+                .history
+                .iter()
+                .enumerate()
+                .map(|(i, h)| format!("{:4}  {}\n", i + 1, h))
+                .collect(),
             "cd" => {
-                let target = normalize(&self.cwd, rest.first().map(|s| s.as_str()).unwrap_or("/home/user"));
+                let target = normalize(
+                    &self.cwd,
+                    rest.first().map(|s| s.as_str()).unwrap_or("/home/user"),
+                );
                 if self.vfs.is_dir(&target) {
                     self.cwd = target;
                     String::new()
@@ -138,7 +162,11 @@ impl Os {
                     _ => return "usage: head [-n N] FILE\n".to_string(),
                 };
                 match self.vfs.read(&normalize(&self.cwd, file)) {
-                    Ok(d) => String::from_utf8_lossy(d).lines().take(n).map(|l| format!("{}\n", l)).collect(),
+                    Ok(d) => String::from_utf8_lossy(d)
+                        .lines()
+                        .take(n)
+                        .map(|l| format!("{}\n", l))
+                        .collect(),
                     Err(e) => format!("head: {}: {}\n", file, e.message()),
                 }
             }
@@ -146,14 +174,21 @@ impl Os {
                 Some(f) => match self.vfs.read(&normalize(&self.cwd, f)) {
                     Ok(d) => {
                         let s = String::from_utf8_lossy(d);
-                        format!("{} {} {} {}\n", s.lines().count(), s.split_whitespace().count(), d.len(), f)
+                        format!(
+                            "{} {} {} {}\n",
+                            s.lines().count(),
+                            s.split_whitespace().count(),
+                            d.len(),
+                            f
+                        )
                     }
                     Err(e) => format!("wc: {}: {}\n", f, e.message()),
                 },
                 None => "usage: wc FILE\n".to_string(),
             },
             "mkdir" => {
-                let (parents, names): (bool, Vec<&String>) = match rest.first().map(|s| s.as_str()) {
+                let (parents, names): (bool, Vec<&String>) = match rest.first().map(|s| s.as_str())
+                {
                     Some("-p") => (true, rest[1..].iter().collect()),
                     _ => (false, rest.iter().collect()),
                 };
@@ -163,7 +198,11 @@ impl Os {
                 let mut out = String::new();
                 for n in names {
                     let p = normalize(&self.cwd, n);
-                    let r = if parents { self.vfs.mkdir_p(&p) } else { self.vfs.mkdir(&p) };
+                    let r = if parents {
+                        self.vfs.mkdir_p(&p)
+                    } else {
+                        self.vfs.mkdir(&p)
+                    };
                     if let Err(e) = r {
                         out.push_str(&format!("mkdir: {}: {}\n", n, e.message()));
                     }
@@ -202,7 +241,11 @@ impl Os {
                 let p = normalize(&self.cwd, &rest[0]);
                 let mut data = rest[1..].join(" ").into_bytes();
                 data.push(b'\n');
-                let r = if cmd == "write" { self.vfs.write(&p, &data) } else { self.vfs.append(&p, &data) };
+                let r = if cmd == "write" {
+                    self.vfs.write(&p, &data)
+                } else {
+                    self.vfs.append(&p, &data)
+                };
                 match r {
                     Ok(()) => String::new(),
                     Err(e) => format!("{}: {}: {}\n", cmd, rest[0], e.message()),
@@ -212,9 +255,24 @@ impl Os {
                 if rest.len() != 2 {
                     return format!("usage: {} SRC DST\n", cmd);
                 }
-                let (a, b) = (normalize(&self.cwd, &rest[0]), normalize(&self.cwd, &rest[1]));
-                let b = if self.vfs.is_dir(&b) { format!("{}/{}", b.trim_end_matches('/'), a.rsplit('/').next().unwrap_or("")) } else { b };
-                let r = if cmd == "cp" { self.vfs.copy_file(&a, &b) } else { self.vfs.rename(&a, &b) };
+                let (a, b) = (
+                    normalize(&self.cwd, &rest[0]),
+                    normalize(&self.cwd, &rest[1]),
+                );
+                let b = if self.vfs.is_dir(&b) {
+                    format!(
+                        "{}/{}",
+                        b.trim_end_matches('/'),
+                        a.rsplit('/').next().unwrap_or("")
+                    )
+                } else {
+                    b
+                };
+                let r = if cmd == "cp" {
+                    self.vfs.copy_file(&a, &b)
+                } else {
+                    self.vfs.rename(&a, &b)
+                };
                 match r {
                     Ok(()) => String::new(),
                     Err(e) => format!("{}: {}\n", cmd, e.message()),
@@ -252,7 +310,11 @@ impl Os {
                     self.kernel_frames
                 )
             }
-            "df" => format!("vfs: {} entries, {} bytes in files\n", self.vfs.count(), self.vfs.total_bytes()),
+            "df" => format!(
+                "vfs: {} entries, {} bytes in files\n",
+                self.vfs.count(),
+                self.vfs.total_bytes()
+            ),
             "calc" => match calc(&rest.join(" ")) {
                 Ok(v) => format!("{}\n", v),
                 Err(e) => format!("calc: {}\n", e),
@@ -267,14 +329,23 @@ impl Os {
 
     fn cmd_ls(&self, rest: &[String]) -> String {
         let long = rest.iter().any(|a| a == "-l" || a == "-la");
-        let path = rest.iter().find(|a| !a.starts_with('-')).map(|s| s.as_str()).unwrap_or(".");
+        let path = rest
+            .iter()
+            .find(|a| !a.starts_with('-'))
+            .map(|s| s.as_str())
+            .unwrap_or(".");
         let p = normalize(&self.cwd, path);
         match self.vfs.list(&p) {
             Ok(entries) => {
                 let mut out = String::new();
                 for e in entries {
                     if long {
-                        out.push_str(&format!("{} {:>8} {}\n", if e.is_dir { "d" } else { "-" }, e.size, e.name));
+                        out.push_str(&format!(
+                            "{} {:>8} {}\n",
+                            if e.is_dir { "d" } else { "-" },
+                            e.size,
+                            e.name
+                        ));
                     } else {
                         out.push_str(&e.name);
                         out.push_str(if e.is_dir { "/  " } else { "  " });
@@ -313,7 +384,11 @@ impl Os {
             Some(n) => n.clone(),
             None => return "usage: spawn NAME [PRIORITY 0-7] [BURST_TICKS]\n".to_string(),
         };
-        let prio = rest.get(1).and_then(|s| s.parse::<u8>().ok()).unwrap_or(4).min(7);
+        let prio = rest
+            .get(1)
+            .and_then(|s| s.parse::<u8>().ok())
+            .unwrap_or(4)
+            .min(7);
         let burst = rest.get(2).and_then(|s| s.parse::<u64>().ok());
         let pages = 4;
         if self.frames.free_frames() < pages {
@@ -455,7 +530,10 @@ pub fn calc(expr: &str) -> Result<i64, &'static str> {
                 Some(c) if c.is_ascii_digit() => {
                     let mut v: i64 = 0;
                     while let Some(d) = self.s.get(self.i).filter(|d| d.is_ascii_digit()) {
-                        v = v.checked_mul(10).and_then(|x| x.checked_add((d - b'0') as i64)).ok_or("overflow")?;
+                        v = v
+                            .checked_mul(10)
+                            .and_then(|x| x.checked_add((d - b'0') as i64))
+                            .ok_or("overflow")?;
                         self.i += 1;
                     }
                     Ok(v)
@@ -464,7 +542,10 @@ pub fn calc(expr: &str) -> Result<i64, &'static str> {
             }
         }
     }
-    let mut p = P { s: expr.as_bytes(), i: 0 };
+    let mut p = P {
+        s: expr.as_bytes(),
+        i: 0,
+    };
     let v = p.expr()?;
     p.ws();
     if p.i != p.s.len() {
@@ -479,7 +560,10 @@ mod tests {
 
     #[test]
     fn quoting() {
-        assert_eq!(split_args("echo 'a b' \"c d\" e").unwrap(), ["echo", "a b", "c d", "e"]);
+        assert_eq!(
+            split_args("echo 'a b' \"c d\" e").unwrap(),
+            ["echo", "a b", "c d", "e"]
+        );
         assert_eq!(split_args("a \"\" b").unwrap(), ["a", "", "b"]);
         assert!(split_args("echo 'oops").is_err());
     }
@@ -506,7 +590,9 @@ mod tests {
         assert_eq!(os.exec("ls b"), "g.txt  \n");
         assert_eq!(os.exec("mv f.txt h.txt"), "");
         assert!(os.exec("cat f.txt").contains("No such file"));
-        assert!(os.exec("rm b").contains("Is a directory") || os.exec("rm b").contains("Directory"));
+        assert!(
+            os.exec("rm b").contains("Is a directory") || os.exec("rm b").contains("Directory")
+        );
         assert_eq!(os.exec("rm -r b"), "");
         assert!(os.exec("cd /nope").contains("No such directory"));
         assert_eq!(os.exec("wc /etc/hostname"), "1 1 7 /etc/hostname\n");

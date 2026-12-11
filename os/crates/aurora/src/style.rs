@@ -212,7 +212,7 @@ pub fn parse_color(v: &str) -> Option<u32> {
         let d: Option<Vec<u32>> = h.chars().map(|c| c.to_digit(16)).collect();
         let d = d?;
         return match d.len() {
-            3 | 4 => Some((d[0] * 17) << 16 | (d[1] * 17) << 8 | d[2] * 17),
+            3 | 4 => Some(((d[0] * 17) << 16) | ((d[1] * 17) << 8) | (d[2] * 17)),
             6 | 8 => Some(d[0] << 20 | d[1] << 16 | d[2] << 12 | d[3] << 8 | d[4] << 4 | d[5]),
             _ => None,
         };
@@ -221,14 +221,21 @@ pub fn parse_color(v: &str) -> Option<u32> {
         let open = v.find('(')?;
         let close = v.rfind(')')?;
         let inner = &v[open + 1..close];
-        let nums: Vec<&str> = inner.split(|c: char| c == ',' || c == ' ' || c == '/').filter(|s| !s.is_empty()).collect();
+        let nums: Vec<&str> = inner
+            .split([',', ' ', '/'])
+            .filter(|s| !s.is_empty())
+            .collect();
         if nums.len() < 3 {
             return None;
         }
         let mut c = [0u32; 3];
         for k in 0..3 {
             let (n, unit) = parse_num(nums[k])?;
-            let val = if unit == "%" { n * 255 / 100_000 } else { n / 1000 };
+            let val = if unit == "%" {
+                n * 255 / 100_000
+            } else {
+                n / 1000
+            };
             c[k] = val.clamp(0, 255) as u32;
         }
         if nums.len() >= 4 {
@@ -387,9 +394,10 @@ fn apply(st: &mut ComputedStyle, name: &str, val: &str, parent: &ComputedStyle) 
         "display" => {
             st.display = match lv.as_str() {
                 "none" => Display::None,
-                "block" | "flex" | "grid" | "flow-root" | "table-row-group" | "table-header-group"
-                | "table-footer-group" | "table-caption" => Display::Block,
-                "inline" | "inline-block" | "inline-flex" | "inline-grid" | "contents" | "inline-table" => Display::Inline,
+                "block" | "flex" | "grid" | "flow-root" | "table-row-group"
+                | "table-header-group" | "table-footer-group" | "table-caption" => Display::Block,
+                "inline" | "inline-block" | "inline-flex" | "inline-grid" | "contents"
+                | "inline-table" => Display::Inline,
                 "list-item" => Display::ListItem,
                 "table" => Display::Table,
                 "table-row" => Display::TableRow,
@@ -418,7 +426,12 @@ fn apply(st: &mut ComputedStyle, name: &str, val: &str, parent: &ComputedStyle) 
                         st.bg = None;
                     }
                 }
-                if name == "background" && !lv.contains("gradient") && !lv.contains("url(") && lv.split_whitespace().count() == 1 && parse_color(&lv).is_none() {
+                if name == "background"
+                    && !lv.contains("gradient")
+                    && !lv.contains("url(")
+                    && lv.split_whitespace().count() == 1
+                    && parse_color(&lv).is_none()
+                {
                     // unknown keyword such as `inherit`: ignore
                 }
             }
@@ -458,10 +471,17 @@ fn apply(st: &mut ComputedStyle, name: &str, val: &str, parent: &ComputedStyle) 
                     st.italic = true;
                 } else if let Some(k) = font_keyword(size_part) {
                     st.font_size = k;
-                } else if size_part.as_bytes().first().map(|c| c.is_ascii_digit()).unwrap_or(false) {
+                } else if size_part
+                    .as_bytes()
+                    .first()
+                    .map(|c| c.is_ascii_digit())
+                    .unwrap_or(false)
+                {
                     match parse_len(size_part, parent.font_size) {
                         Some(Length::Px(p)) if p >= 6 => st.font_size = p.min(200),
-                        Some(Length::Percent(p)) => st.font_size = (parent.font_size * p / 100).clamp(6, 200),
+                        Some(Length::Percent(p)) => {
+                            st.font_size = (parent.font_size * p / 100).clamp(6, 200)
+                        }
                         _ => {}
                     }
                 }
@@ -503,7 +523,10 @@ fn apply(st: &mut ComputedStyle, name: &str, val: &str, parent: &ComputedStyle) 
             }
         }
         "margin" => {
-            let t: Vec<Length> = split_top(&lv).iter().filter_map(|x| parse_len(x, fs)).collect();
+            let t: Vec<Length> = split_top(&lv)
+                .iter()
+                .filter_map(|x| parse_len(x, fs))
+                .collect();
             if let Some(b) = box4(&t) {
                 st.margin = b;
             }
@@ -514,7 +537,10 @@ fn apply(st: &mut ComputedStyle, name: &str, val: &str, parent: &ComputedStyle) 
             }
         }
         "padding" => {
-            let t: Vec<i32> = split_top(&lv).iter().filter_map(|x| px_only(parse_len(x, fs))).collect();
+            let t: Vec<i32> = split_top(&lv)
+                .iter()
+                .filter_map(|x| px_only(parse_len(x, fs)))
+                .collect();
             if let Some(b) = box4(&t) {
                 st.padding = b;
             }
@@ -543,7 +569,10 @@ fn apply(st: &mut ComputedStyle, name: &str, val: &str, parent: &ComputedStyle) 
             }
         }
         "border-width" => {
-            let t: Vec<i32> = split_top(&lv).iter().filter_map(|x| px_only(parse_len(x, fs))).collect();
+            let t: Vec<i32> = split_top(&lv)
+                .iter()
+                .filter_map(|x| px_only(parse_len(x, fs)))
+                .collect();
             if let Some(b) = box4(&t) {
                 st.border_w = b;
             }
@@ -553,7 +582,11 @@ fn apply(st: &mut ComputedStyle, name: &str, val: &str, parent: &ComputedStyle) 
                 st.border_w = [0; 4];
             }
         }
-        "border-color" | "border-top-color" | "border-bottom-color" | "border-left-color" | "border-right-color" => {
+        "border-color"
+        | "border-top-color"
+        | "border-bottom-color"
+        | "border-left-color"
+        | "border-right-color" => {
             if let Some(c) = split_top(&lv).first().and_then(|t| parse_color(t)) {
                 st.border_color = c;
             }
@@ -576,7 +609,9 @@ fn apply(st: &mut ComputedStyle, name: &str, val: &str, parent: &ComputedStyle) 
             }
         }
         "white-space" => st.pre = lv.starts_with("pre"),
-        "list-style" | "list-style-type" => st.list_none = lv.split_whitespace().any(|t| t == "none"),
+        "list-style" | "list-style-type" => {
+            st.list_none = lv.split_whitespace().any(|t| t == "none")
+        }
         "position" => st.fixed = lv == "fixed",
         "visibility" => st.hidden = lv == "hidden" || lv == "collapse",
         _ => {}
@@ -599,7 +634,13 @@ fn side(name: &str) -> usize {
 
 fn presentational_hints(doc: &Document, id: NodeId) -> Vec<Decl> {
     let mut out = Vec::new();
-    let mut push = |n: &str, v: String| out.push(Decl { name: n.to_string(), value: v, important: false });
+    let mut push = |n: &str, v: String| {
+        out.push(Decl {
+            name: n.to_string(),
+            value: v,
+            important: false,
+        })
+    };
     let tag = doc.tag(id).unwrap_or("");
     if let Some(c) = doc.attr(id, "bgcolor") {
         push("background-color", fix_legacy_color(c));
@@ -629,7 +670,10 @@ fn presentational_hints(doc: &Document, id: NodeId) -> Vec<Decl> {
             }
         }
     }
-    if matches!(tag, "p" | "div" | "td" | "th" | "tr" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "table") {
+    if matches!(
+        tag,
+        "p" | "div" | "td" | "th" | "tr" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "table"
+    ) {
         if let Some(a) = doc.attr(id, "align") {
             push("text-align", a.to_string());
         }
@@ -682,14 +726,20 @@ pub fn compute_styles(doc: &Document, author: &[&Stylesheet]) -> Vec<ComputedSty
 
     let mut out: Vec<ComputedStyle> = vec![ComputedStyle::root(); doc.nodes.len()];
     for id in 0..doc.nodes.len() {
-        let parent = doc.parent(id).map(|p| out[p]).unwrap_or_else(ComputedStyle::root);
+        let parent = doc
+            .parent(id)
+            .map(|p| out[p])
+            .unwrap_or_else(ComputedStyle::root);
         match &doc.nodes[id].kind {
             NodeKind::Document => {}
             NodeKind::Text(_) => out[id] = parent.inherit(),
             NodeKind::Element { .. } => {
                 let mut st = parent.inherit();
                 let hints = presentational_hints(doc, id);
-                let inline = doc.attr(id, "style").map(parse_declarations).unwrap_or_default();
+                let inline = doc
+                    .attr(id, "style")
+                    .map(parse_declarations)
+                    .unwrap_or_default();
                 // (important, origin, specificity, order, decl)
                 let mut matched: Vec<(u8, u8, u32, u32, &Decl)> = Vec::new();
                 for (si, sheet) in sheets.iter().enumerate() {
@@ -704,7 +754,13 @@ pub fn compute_styles(doc: &Document, author: &[&Stylesheet]) -> Vec<ComputedSty
                         }
                         if let Some(sp) = best {
                             for d in &rule.decls {
-                                matched.push((d.important as u8, origin, sp, ((si as u32) << 20) | ri as u32, d));
+                                matched.push((
+                                    d.important as u8,
+                                    origin,
+                                    sp,
+                                    ((si as u32) << 20) | ri as u32,
+                                    d,
+                                ));
                             }
                         }
                     }
@@ -717,7 +773,10 @@ pub fn compute_styles(doc: &Document, author: &[&Stylesheet]) -> Vec<ComputedSty
                 }
                 matched.sort_by_key(|m| (m.0, m.1, m.2, m.3));
                 // font-size first so that em units of other properties resolve against it
-                for m in matched.iter().filter(|m| m.4.name == "font-size" || m.4.name == "font") {
+                for m in matched
+                    .iter()
+                    .filter(|m| m.4.name == "font-size" || m.4.name == "font")
+                {
                     apply(&mut st, &m.4.name, &m.4.value, &parent);
                 }
                 for m in matched.iter().filter(|m| m.4.name != "font-size") {
@@ -775,16 +834,31 @@ mod tests {
         let a = style_of("<a href=x>l</a>", "", "a");
         assert_eq!(a.color, 0x0000ee);
         assert!(a.underline);
-        assert_eq!(style_of("<script>1</script>", "", "script").display, Display::None);
+        assert_eq!(
+            style_of("<script>1</script>", "", "script").display,
+            Display::None
+        );
     }
 
     #[test]
     fn cascade_specificity_and_order() {
-        let s = style_of("<p id=a class=b>x</p>", "p{color:red} .b{color:blue} #a{color:lime} p{color:green}", "p");
+        let s = style_of(
+            "<p id=a class=b>x</p>",
+            "p{color:red} .b{color:blue} #a{color:lime} p{color:green}",
+            "p",
+        );
         assert_eq!(s.color, 0x00ff00);
-        let s = style_of("<p class=b style='color:#111'>x</p>", ".b{color:blue !important}", "p");
+        let s = style_of(
+            "<p class=b style='color:#111'>x</p>",
+            ".b{color:blue !important}",
+            "p",
+        );
         assert_eq!(s.color, 0x0000ff);
-        let s = style_of("<p class=b style='color:#111111'>x</p>", ".b{color:blue}", "p");
+        let s = style_of(
+            "<p class=b style='color:#111111'>x</p>",
+            ".b{color:blue}",
+            "p",
+        );
         assert_eq!(s.color, 0x111111);
     }
 
@@ -801,8 +875,15 @@ mod tests {
 
     #[test]
     fn shorthand_box_properties() {
-        let s = style_of("<div>x</div>", "div{margin:1px 2px 3px;padding:4px 5px;border:2px solid #f00;width:50%}", "div");
-        assert_eq!(s.margin, [Length::Px(1), Length::Px(2), Length::Px(3), Length::Px(2)]);
+        let s = style_of(
+            "<div>x</div>",
+            "div{margin:1px 2px 3px;padding:4px 5px;border:2px solid #f00;width:50%}",
+            "div",
+        );
+        assert_eq!(
+            s.margin,
+            [Length::Px(1), Length::Px(2), Length::Px(3), Length::Px(2)]
+        );
         assert_eq!(s.padding, [4, 5, 4, 5]);
         assert_eq!(s.border_w, [2; 4]);
         assert_eq!(s.border_color, 0xff0000);
@@ -824,6 +905,9 @@ mod tests {
 
     #[test]
     fn fixed_is_hidden() {
-        assert_eq!(style_of("<div>x</div>", "div{position:fixed}", "div").display, Display::None);
+        assert_eq!(
+            style_of("<div>x</div>", "div{position:fixed}", "div").display,
+            Display::None
+        );
     }
 }

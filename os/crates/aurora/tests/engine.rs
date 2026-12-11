@@ -19,7 +19,11 @@ fn count(fb: &Framebuffer, color: u32) -> usize {
 
 #[test]
 fn background_and_text_are_painted() {
-    let (_, fb) = render("<body style='background:#112233;color:#ffffff'><p>Hello</p></body>", 320, 100);
+    let (_, fb) = render(
+        "<body style='background:#112233;color:#ffffff'><p>Hello</p></body>",
+        320,
+        100,
+    );
     assert_eq!(fb.get(319, 99), 0x112233);
     assert!(count(&fb, 0xffffff) > 20, "text pixels expected");
 }
@@ -54,20 +58,34 @@ fn text_wraps_to_multiple_lines() {
     let html = alloc_format(&long);
     let (page, _) = render(&html, 200, 100);
     // 200px = 12 chars of 16px; 200 chars need many lines
-    assert!(page.content_height() > 150, "height = {}", page.content_height());
-    let (page1, _) = render("<body style='margin:0'><p style='margin:0'>one</p></body>", 400, 100);
+    assert!(
+        page.content_height() > 150,
+        "height = {}",
+        page.content_height()
+    );
+    let (page1, _) = render(
+        "<body style='margin:0'><p style='margin:0'>one</p></body>",
+        400,
+        100,
+    );
     assert!(page1.content_height() < 40);
 }
 
 fn alloc_format(s: &str) -> String {
-    format!("<body style='margin:0'><p style='margin:0'>{}</p></body>", s)
+    format!(
+        "<body style='margin:0'><p style='margin:0'>{}</p></body>",
+        s
+    )
 }
 
 #[test]
 fn hit_testing_resolves_links() {
     let html = "<body style='margin:0'><p style='margin:0'><a href='/next'>click me</a></p></body>";
     let (page, _) = render(html, 400, 100);
-    assert_eq!(page.hit_test(5, 5).as_deref(), Some("http://test.local/next"));
+    assert_eq!(
+        page.hit_test(5, 5).as_deref(),
+        Some("http://test.local/next")
+    );
     assert_eq!(page.hit_test(390, 90), None);
     let (page2, _) = render("<a href='javascript:void(0)'>x</a>", 400, 100);
     assert_eq!(page2.hit_test(2, 2), None);
@@ -81,7 +99,8 @@ fn display_none_and_script_are_not_rendered() {
 
 #[test]
 fn centered_text_is_centered() {
-    let html = "<body style='margin:0;color:#000'><p style='margin:0;text-align:center'>I</p></body>";
+    let html =
+        "<body style='margin:0;color:#000'><p style='margin:0;text-align:center'>I</p></body>";
     let (_, fb) = render(html, 200, 40);
     // find first/last column with ink
     let mut minx = i32::MAX;
@@ -108,7 +127,10 @@ fn tables_split_width() {
 
 #[test]
 fn external_css_can_be_added() {
-    let mut page = Page::new("http://a.b/", "<body style='margin:0'><p class=x style='margin:0'>t</p></body>");
+    let mut page = Page::new(
+        "http://a.b/",
+        "<body style='margin:0'><p class=x style='margin:0'>t</p></body>",
+    );
     page.add_stylesheet(".x{background:#abcdef;height:20px}");
     page.relayout(100);
     let mut fb = Framebuffer::new(100, 30);
@@ -134,7 +156,11 @@ fn builtin_pages_render_without_panicking() {
         let html = pages::builtin(name).unwrap();
         let (page, fb) = render(&html, 800, 600);
         assert!(page.content_height() > 100, "{}", name);
-        assert!(fb.pixels.iter().any(|&p| p != fb.pixels[0]), "{} is blank", name);
+        assert!(
+            fb.pixels.iter().any(|&p| p != fb.pixels[0]),
+            "{} is blank",
+            name
+        );
     }
 }
 
@@ -213,8 +239,10 @@ fn colspan_cells_span_columns() {
 
 #[test]
 fn table_border_attribute_zero_draws_no_border() {
-    let with = "<body style='margin:0'><table border=1 cellpadding=0><tr><td>x</td></tr></table></body>";
-    let without = "<body style='margin:0'><table border=0 cellpadding=0><tr><td>x</td></tr></table></body>";
+    let with =
+        "<body style='margin:0'><table border=1 cellpadding=0><tr><td>x</td></tr></table></body>";
+    let without =
+        "<body style='margin:0'><table border=0 cellpadding=0><tr><td>x</td></tr></table></body>";
     let (_, a) = render(with, 100, 60);
     let (_, b) = render(without, 100, 60);
     assert_eq!(a.get(0, 0), 0x808080);
@@ -226,7 +254,11 @@ fn table_cell_height_is_a_minimum_not_a_clip() {
     // 3 wrapped lines of text in a cell that asks for height:10px must still be fully included.
     let html = "<body style='margin:0'><table cellpadding=0 style='width:100px'><tr><td style='height:10px'>aaaaaa bbbbbb cccccc</td></tr></table><div style='height:5px;background:#ff0000'></div></body>";
     let (page, fb) = render(html, 200, 200);
-    assert!(page.content_height() > 60, "height = {}", page.content_height());
+    assert!(
+        page.content_height() > 60,
+        "height = {}",
+        page.content_height()
+    );
     // the red marker comes after the whole cell
     let red_y = (0..200).find(|&y| fb.get(1, y) == 0xff0000).unwrap();
     assert!(red_y >= 60, "red marker at {}", red_y);

@@ -61,7 +61,13 @@ impl Scheduler {
         }
     }
 
-    pub fn spawn(&mut self, name: &str, priority: u8, burst: Option<u64>, frames: Vec<usize>) -> u32 {
+    pub fn spawn(
+        &mut self,
+        name: &str,
+        priority: u8,
+        burst: Option<u64>,
+        frames: Vec<usize>,
+    ) -> u32 {
         let pid = self.next_pid;
         self.next_pid += 1;
         self.procs.push(Process {
@@ -105,7 +111,11 @@ impl Scheduler {
     }
 
     pub fn unblock(&mut self, pid: u32) -> bool {
-        match self.procs.iter_mut().find(|p| p.pid == pid && p.state == State::Blocked) {
+        match self
+            .procs
+            .iter_mut()
+            .find(|p| p.pid == pid && p.state == State::Blocked)
+        {
             Some(p) => {
                 p.state = State::Ready;
                 true
@@ -120,7 +130,11 @@ impl Scheduler {
             .iter()
             .filter(|p| p.state != State::Blocked)
             .min_by_key(|p| {
-                let dist = if p.pid > self.last_pid { p.pid - self.last_pid } else { p.pid + u32::MAX / 2 - self.last_pid };
+                let dist = if p.pid > self.last_pid {
+                    p.pid - self.last_pid
+                } else {
+                    p.pid + u32::MAX / 2 - self.last_pid
+                };
                 (p.priority, dist)
             })
             .map(|p| p.pid)

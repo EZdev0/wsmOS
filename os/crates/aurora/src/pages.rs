@@ -22,15 +22,15 @@ code { color: #ff9acb; }
 <div class="hero"><h1>wsmOS / Aurora</h1><p>A Rust-first, experimental x86_64 operating system with its own software renderer.</p></div>
 <h2>Welcome to the desktop</h2>
 <div class="card"><p>The kernel, framebuffer compositor, document parser, CSS cascade, layout engine, and pixel painter are written in Rust. No JavaScript is part of the operating system.</p>
-<p class="ok">Boot state: online. Use the number-row shortcuts to switch workspaces.</p></div>
+<p class="ok">Boot state: online. Use F1-F6 to switch workspaces; press 3 for the live terminal, type a command, and press Enter.</p></div>
 <h2>Workspaces</h2>
 <table><tr><th>Key</th><th>Workspace</th><th>What it shows</th></tr>
-<tr><td>1</td><td>Overview</td><td>Welcome and system orientation</td></tr>
-<tr><td>2</td><td>Browser</td><td>Offline home page rendered by Aurora</td></tr>
-<tr><td>3</td><td>Terminal</td><td>Shell reference; the live console is on COM1</td></tr>
-<tr><td>4</td><td>Files</td><td>Current in-memory VFS root</td></tr>
-<tr><td>5</td><td>Monitor</td><td>Kernel threads, ticks, memory, and display status</td></tr>
-<tr><td>6</td><td>Render Lab</td><td>HTML, CSS, lists, tables, text wrapping, and paint test</td></tr></table>
+<tr><td>F1 / 1</td><td>Overview</td><td>Welcome and system orientation</td></tr>
+<tr><td>F2 / 2</td><td>Browser</td><td>Offline home page rendered by Aurora</td></tr>
+<tr><td>F3 / 3</td><td>Terminal</td><td>Live graphical shell: type commands, read output</td></tr>
+<tr><td>F4 / 4</td><td>Files</td><td>Current in-memory VFS root</td></tr>
+<tr><td>F5 / 5</td><td>Monitor</td><td>Kernel threads, ticks, memory, and display status</td></tr>
+<tr><td>F6 / 6</td><td>Render Lab</td><td>HTML, CSS, lists, tables, text wrapping, and paint test</td></tr></table>
 <h2>Next steps</h2>
 <div class="card"><p>This is an early, real bare-metal kernel, not a Linux distribution or a production-safe daily OS. Network drivers, persistent storage, process isolation, and mouse input remain planned work.</p>
 <p class="dim">The browser engine currently renders local and built-in documents. The WASM target exposes the same Rust core through a small C ABI.</p></div>
@@ -103,7 +103,7 @@ ps
 free
 kinfo
 poweroff</pre>
-<p>The interactive shell is attached to the serial console. The on-screen terminal page is a command reference, not a claim of keyboard text input.</p>
+<p>The desktop terminal and the COM1 serial console both run this Rust shell. Press F3, type a command, and press Enter; Esc returns to Overview.</p>
 <p><a href="about:home">Return to the desktop overview</a></p>
 </body></html>"##;
 
@@ -117,8 +117,8 @@ code { color: #59d9e8; }
 p { color: #aebcdf; }
 </style></head>
 <body>
-<h1>Serial shell</h1>
-<p>The interactive shell is available over COM1. In QEMU, connect the serial port to your terminal with <code>-serial stdio</code>.</p>
+<h1>Aurora shell</h1>
+<p>The live terminal is in the desktop (F3). The same shell is also available over COM1; in QEMU, connect the serial port with <code>-serial stdio</code>.</p>
 <pre>help
 pwd
 ls /
@@ -128,7 +128,7 @@ write /tmp/demo/hello.txt "Hello from Rust"
 cat /tmp/demo/hello.txt
 ps
 kinfo</pre>
-<p>Use the QEMU monitor to send number-row keys to change workspaces. The shell does not execute host commands.</p>
+<p>Esc leaves the terminal. F1-F6 switch workspaces, and the number row works while the terminal is not focused. The shell does not execute host commands.</p>
 </body></html>"##;
 
 pub const FILES: &str = r##"<!doctype html>

@@ -25,7 +25,8 @@ pub struct Response {
     pub body: Vec<u8>,
 }
 
-pub const USER_AGENT: &str = "Mozilla/5.0 (compatible; AuroraOS/0.1; +https://aurora.os) AuroraBrowser/0.1";
+pub const USER_AGENT: &str =
+    "Mozilla/5.0 (compatible; AuroraOS/0.1; +https://aurora.os) AuroraBrowser/0.1";
 
 /// Serialise a `GET` request for the given URL.
 pub fn build_request(url: &Url) -> Vec<u8> {
@@ -64,18 +65,29 @@ pub fn parse_response(raw: &[u8]) -> Result<Response, HttpError> {
     let mut headers = Vec::new();
     for l in lines {
         if let Some(c) = l.find(':') {
-            headers.push((l[..c].trim().to_ascii_lowercase(), l[c + 1..].trim().to_string()));
+            headers.push((
+                l[..c].trim().to_ascii_lowercase(),
+                l[c + 1..].trim().to_string(),
+            ));
         }
     }
     let raw_body = &raw[head_end + 4..];
-    let mut resp = Response { status, reason, headers, body: Vec::new() };
+    let mut resp = Response {
+        status,
+        reason,
+        headers,
+        body: Vec::new(),
+    };
     let chunked = resp
         .header("transfer-encoding")
         .map(|v| v.to_ascii_lowercase().contains("chunked"))
         .unwrap_or(false);
     resp.body = if chunked {
         decode_chunked(raw_body)?
-    } else if let Some(len) = resp.header("content-length").and_then(|v| v.parse::<usize>().ok()) {
+    } else if let Some(len) = resp
+        .header("content-length")
+        .and_then(|v| v.parse::<usize>().ok())
+    {
         raw_body[..len.min(raw_body.len())].to_vec()
     } else {
         raw_body.to_vec()
@@ -88,11 +100,7 @@ pub fn parse_response(raw: &[u8]) -> Result<Response, HttpError> {
 pub fn decode_chunked(data: &[u8]) -> Result<Vec<u8>, HttpError> {
     let mut out = Vec::new();
     let mut i = 0;
-    loop {
-        let line_end = match find(data, b"\r\n", i) {
-            Some(p) => p,
-            None => break,
-        };
+    while let Some(line_end) = find(data, b"\r\n", i) {
         let line = core::str::from_utf8(&data[i..line_end]).map_err(|_| HttpError::BadChunk)?;
         let size_str = line.split(';').next().unwrap_or("").trim();
         let size = usize::from_str_radix(size_str, 16).map_err(|_| HttpError::BadChunk)?;
@@ -115,7 +123,10 @@ pub fn decode_chunked(data: &[u8]) -> Result<Vec<u8>, HttpError> {
 
 impl Response {
     pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+        self.headers
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
     }
 
     pub fn is_redirect(&self) -> bool {
@@ -152,7 +163,8 @@ mod tests {
 
     #[test]
     fn parses_content_length() {
-        let raw = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 5\r\n\r\nhelloEXTRA";
+        let raw =
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 5\r\n\r\nhelloEXTRA";
         let r = parse_response(raw).unwrap();
         assert_eq!(r.status, 200);
         assert_eq!(r.reason, "OK");
@@ -183,8 +195,14 @@ mod tests {
 
     #[test]
     fn errors() {
-        assert_eq!(parse_response(b"HTTP/1.1 200 OK\r\n"), Err(HttpError::Incomplete));
-        assert_eq!(parse_response(b"garbage\r\n\r\n"), Err(HttpError::BadStatusLine));
+        assert_eq!(
+            parse_response(b"HTTP/1.1 200 OK\r\n"),
+            Err(HttpError::Incomplete)
+        );
+        assert_eq!(
+            parse_response(b"garbage\r\n\r\n"),
+            Err(HttpError::BadStatusLine)
+        );
         assert_eq!(decode_chunked(b"zz\r\n"), Err(HttpError::BadChunk));
     }
 

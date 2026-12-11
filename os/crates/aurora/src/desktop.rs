@@ -37,12 +37,13 @@ pub enum DesktopApp {
 }
 
 impl DesktopApp {
-    pub const DOCK: [DesktopApp; 5] = [
+    pub const DOCK: [DesktopApp; 6] = [
         DesktopApp::Overview,
         DesktopApp::Browser,
         DesktopApp::Terminal,
         DesktopApp::Files,
         DesktopApp::Monitor,
+        DesktopApp::RenderLab,
     ];
 
     /// Map set-1 keyboard make-codes for the number row to desktop apps.
@@ -54,6 +55,32 @@ impl DesktopApp {
             0x05 => Some(Self::Files),
             0x06 => Some(Self::Monitor),
             0x07 => Some(Self::RenderLab),
+            _ => None,
+        }
+    }
+
+    /// Map the decoded digit character to a desktop app.
+    pub const fn from_digit(digit: char) -> Option<Self> {
+        match digit {
+            '1' => Some(Self::Overview),
+            '2' => Some(Self::Browser),
+            '3' => Some(Self::Terminal),
+            '4' => Some(Self::Files),
+            '5' => Some(Self::Monitor),
+            '6' => Some(Self::RenderLab),
+            _ => None,
+        }
+    }
+
+    /// Map an F1-F6 press to a desktop app.
+    pub const fn from_function(number: u8) -> Option<Self> {
+        match number {
+            1 => Some(Self::Overview),
+            2 => Some(Self::Browser),
+            3 => Some(Self::Terminal),
+            4 => Some(Self::Files),
+            5 => Some(Self::Monitor),
+            6 => Some(Self::RenderLab),
             _ => None,
         }
     }
@@ -114,41 +141,83 @@ pub struct DesktopStatus {
 
 pub struct DesktopRenderer;
 
+#[derive(Debug, Clone, Copy)]
+struct Geometry {
+    window_x: i32,
+    window_y: i32,
+    window_width: i32,
+    window_height: i32,
+    content: Rect,
+    footer_y: i32,
+    footer_visible: bool,
+}
+
 impl DesktopRenderer {
     const TOPBAR_HEIGHT: i32 = 44;
     const WINDOW_TOP: i32 = 56;
+    const TITLE_HEIGHT: i32 = 36;
+    const ADDRESS_HEIGHT: i32 = 32;
+    const ADDRESS_GAP: i32 = 18;
+    const FOOTER_HEIGHT: i32 = 27;
     const DOCK_HEIGHT: i32 = 54;
     const DOCK_GAP: i32 = 14;
     const BOTTOM_MARGIN: i32 = 14;
 
-    /// Return the inner document area, shared by HTML apps and the desktop UI.
-    pub fn viewport(width: i32, height: i32) -> Rect {
+    fn geometry(width: i32, height: i32) -> Geometry {
         let screen_width = width.max(1);
         let screen_height = height.max(1);
         let margin_x = 28.min((screen_width - 1).max(0) / 8);
         let window_x = margin_x;
-        let window_y = Self::WINDOW_TOP;
+        let window_y = Self::WINDOW_TOP.min((screen_height - 1).max(0));
         let window_width = (screen_width - 2 * margin_x).max(1);
         let dock_reserve = Self::DOCK_HEIGHT + Self::DOCK_GAP + Self::BOTTOM_MARGIN;
         let window_height = (screen_height - window_y - dock_reserve).max(1);
-        let chrome_height = 36 + 32 + 18 + 28 + 12;
-        let x = (window_x + 16).clamp(0, screen_width - 1);
-        let y = (window_y + 36 + 32 + 18).clamp(0, screen_height - 1);
-        let available_width = (screen_width - x).max(1);
-        let available_height = (screen_height - y).max(1);
-        Rect {
-            x,
-            y,
-            width: (window_width - 32).max(1).min(available_width),
-            height: (window_height - chrome_height).max(1).min(available_height),
+
+        let content_x = (window_x + 16).clamp(0, screen_width - 1);
+        let content_y = (window_y + Self::TITLE_HEIGHT + Self::ADDRESS_HEIGHT + Self::ADDRESS_GAP)
+            .clamp(0, screen_height - 1);
+        let content_width = (window_width - 32)
+            .max(1)
+            .min((screen_width - content_x).max(1));
+        // The footer is chrome, not a layer above the document. Keep it below
+        // the content and drop it when a small display leaves no room.
+        let footer_y = window_y + window_height - Self::FOOTER_HEIGHT;
+        let footer_visible = footer_y >= content_y + 4;
+        let content_bottom = if footer_visible {
+            footer_y - 4
+        } else {
+            window_y + window_height
+        };
+        let content_height = (content_bottom - content_y)
+            .max(1)
+            .min((screen_height - content_y).max(1));
+
+        Geometry {
+            window_x,
+            window_y,
+            window_width,
+            window_height,
+            content: Rect {
+                x: content_x,
+                y: content_y,
+                width: content_width,
+                height: content_height,
+            },
+            footer_y,
+            footer_visible,
         }
+    }
+
+    /// Return the inner document area, shared by HTML apps and the desktop UI.
+    pub fn viewport(width: i32, height: i32) -> Rect {
+        Self::geometry(width, height).content
     }
 
     pub fn render(target: &mut Framebuffer, content: &Framebuffer, status: DesktopStatus) {
         Self::paint_backdrop(target, status.animation_frame);
         Self::paint_topbar(target, status);
         Self::paint_window(target, content, status.app);
-        Self::paint_dock(target, status.app);
+        Self::paint_dock(target, status.app, status.animation_frame);
     }
 
     fn paint_backdrop(target: &mut Framebuffer, frame: u64) {
@@ -160,9 +229,36 @@ impl DesktopRenderer {
 
         // Two gently moving, integer-only aurora ribbons. The fixed-point
         // triangle wave avoids floating-point/SIMD requirements in the kernel.
-        paint_ribbon(target, frame, height / 3, height / 7, height / 18, COLOR_VIOLET, 0, 54);
-        paint_ribbon(target, frame, height / 2, height / 9, height / 20, COLOR_CYAN, 173, 48);
-        paint_ribbon(target, frame, (height * 2) / 3, height / 11, height / 22, COLOR_PINK, 347, 34);
+        paint_ribbon(
+            target,
+            frame,
+            height / 3,
+            height / 7,
+            height / 18,
+            COLOR_VIOLET,
+            0,
+            54,
+        );
+        paint_ribbon(
+            target,
+            frame,
+            height / 2,
+            height / 9,
+            height / 20,
+            COLOR_CYAN,
+            173,
+            48,
+        );
+        paint_ribbon(
+            target,
+            frame,
+            (height * 2) / 3,
+            height / 11,
+            height / 22,
+            COLOR_PINK,
+            347,
+            34,
+        );
 
         // Sparse, deterministic status lights add depth without random state.
         for i in 0..24i32 {
@@ -178,14 +274,27 @@ impl DesktopRenderer {
         rounded_rect(target, 16, 13, 18, 18, 7, COLOR_VIOLET);
         rounded_rect(target, 20, 17, 10, 10, 5, COLOR_CYAN);
         target.draw_text(44, 15, "WSMOS / AURORA", COLOR_TEXT, 1, true, false);
-        target.draw_text(192, 15, "RUST DESKTOP  |  BARE METAL", COLOR_MUTED, 1, false, false);
+        target.draw_text(
+            192,
+            15,
+            "RUST DESKTOP  |  BARE METAL",
+            COLOR_MUTED,
+            1,
+            false,
+            false,
+        );
 
         let total = status.allocator_total_kib.max(1);
         let used = status.allocator_used_kib.min(total);
         let percent = used.saturating_mul(100) / total;
         let minutes = status.uptime_seconds / 60;
         let seconds = status.uptime_seconds % 60;
-        let right = format!("ALLOC {}%  |  UP {:02}:{:02}", percent, minutes % 100, seconds);
+        let right = format!(
+            "ALLOC {}%  |  UP {:02}:{:02}",
+            percent,
+            minutes % 100,
+            seconds
+        );
         let text_width = right.len() as i32 * 8;
         target.draw_text(
             (target.width - text_width - 18).max(340),
@@ -196,19 +305,54 @@ impl DesktopRenderer {
             true,
             false,
         );
+
+        // A slow status sweep keeps the chrome alive without a full redraw cost.
+        let sweep_width = 90.min(target.width).max(1);
+        let span = (target.width + sweep_width).max(1);
+        let sweep_x = (status.animation_frame as i32)
+            .wrapping_mul(7)
+            .rem_euclid(span)
+            - sweep_width;
+        for offset in 0..sweep_width {
+            let x = sweep_x + offset;
+            let fade = (sweep_width - offset) * 70 / sweep_width;
+            blend_pixel(target, x, Self::TOPBAR_HEIGHT - 3, COLOR_CYAN, fade as u8);
+        }
     }
 
     fn paint_window(target: &mut Framebuffer, content: &Framebuffer, app: DesktopApp) {
-        let viewport = Self::viewport(target.width, target.height);
-        let window_x = (viewport.x - 16).max(0);
-        let window_y = Self::WINDOW_TOP;
-        let window_width = (target.width - 2 * window_x).max(1);
-        let dock_reserve = Self::DOCK_HEIGHT + Self::DOCK_GAP + Self::BOTTOM_MARGIN;
-        let window_height = (target.height - window_y - dock_reserve).max(1);
+        let geometry = Self::geometry(target.width, target.height);
+        let window_x = geometry.window_x;
+        let window_y = geometry.window_y;
+        let window_width = geometry.window_width;
+        let window_height = geometry.window_height;
 
-        rounded_rect(target, window_x + 5, window_y + 7, window_width, window_height, 13, 0x050914);
-        rounded_rect(target, window_x, window_y, window_width, window_height, 13, COLOR_PANEL_DARK);
-        stroke_rect(target, window_x, window_y, window_width, window_height, COLOR_BORDER);
+        rounded_rect(
+            target,
+            window_x + 5,
+            window_y + 7,
+            window_width,
+            window_height,
+            13,
+            0x050914,
+        );
+        rounded_rect(
+            target,
+            window_x,
+            window_y,
+            window_width,
+            window_height,
+            13,
+            COLOR_PANEL_DARK,
+        );
+        stroke_rect(
+            target,
+            window_x,
+            window_y,
+            window_width,
+            window_height,
+            COLOR_BORDER,
+        );
 
         rounded_rect(
             target,
@@ -219,8 +363,22 @@ impl DesktopRenderer {
             12,
             0x172139,
         );
-        target.fill_rect(window_x + 1, window_y + 25, (window_width - 2).max(1), 12, 0x172139);
-        target.draw_text(window_x + 18, window_y + 13, app.title(), COLOR_TEXT, 1, true, false);
+        target.fill_rect(
+            window_x + 1,
+            window_y + 25,
+            (window_width - 2).max(1),
+            12,
+            0x172139,
+        );
+        target.draw_text(
+            window_x + 18,
+            window_y + 13,
+            app.title(),
+            COLOR_TEXT,
+            1,
+            true,
+            false,
+        );
         target.draw_text(
             (window_x + 240).min(window_x + window_width - 220),
             window_y + 13,
@@ -248,7 +406,15 @@ impl DesktopRenderer {
             0x1a2438,
         );
         rounded_rect(target, window_x + 24, address_y + 8, 9, 9, 4, app.accent());
-        target.draw_text(window_x + 42, address_y + 9, app.address(), 0xc5d1e7, 1, false, false);
+        target.draw_text(
+            window_x + 42,
+            address_y + 9,
+            app.address(),
+            0xc5d1e7,
+            1,
+            false,
+            false,
+        );
         target.draw_text(
             (window_x + window_width - 268).max(window_x + 48),
             address_y + 9,
@@ -259,50 +425,122 @@ impl DesktopRenderer {
             false,
         );
 
-        let expected = Self::viewport(target.width, target.height);
-        target.fill_rect(expected.x - 1, expected.y - 1, expected.width + 2, expected.height + 2, COLOR_BORDER);
+        let expected = geometry.content;
+        target.fill_rect(
+            expected.x - 1,
+            expected.y - 1,
+            expected.width + 2,
+            expected.height + 2,
+            COLOR_BORDER,
+        );
         target.blit_from(content, expected.x, expected.y);
 
-        let footer_y = window_y + window_height - 27;
-        target.fill_rect(window_x + 1, footer_y, (window_width - 2).max(1), 25, 0x0e1626);
-        target.fill_rect(window_x + 1, footer_y, (window_width - 2).max(1), 1, 0x24314b);
-        target.draw_text(window_x + 16, footer_y + 8, "AURORA RENDER PIPELINE", COLOR_CYAN, 1, true, false);
-        target.draw_text(
-            (window_x + window_width - 330).max(window_x + 200),
-            footer_y + 8,
-            "HTML  >  CSS  >  LAYOUT  >  PIXELS",
-            COLOR_MUTED,
-            1,
-            false,
-            false,
-        );
+        if geometry.footer_visible {
+            let footer_y = geometry.footer_y;
+            target.fill_rect(
+                window_x + 1,
+                footer_y,
+                (window_width - 2).max(1),
+                25,
+                0x0e1626,
+            );
+            target.fill_rect(
+                window_x + 1,
+                footer_y,
+                (window_width - 2).max(1),
+                1,
+                0x24314b,
+            );
+            target.draw_text(
+                window_x + 16,
+                footer_y + 8,
+                "AURORA RENDER PIPELINE",
+                COLOR_CYAN,
+                1,
+                true,
+                false,
+            );
+            target.draw_text(
+                (window_x + window_width - 330).max(window_x + 200),
+                footer_y + 8,
+                "HTML  >  CSS  >  LAYOUT  >  PIXELS",
+                COLOR_MUTED,
+                1,
+                false,
+                false,
+            );
+        }
     }
 
-    fn paint_dock(target: &mut Framebuffer, active: DesktopApp) {
-        let dock_width = (target.width - 48).min(600).max(1);
+    fn paint_dock(target: &mut Framebuffer, active: DesktopApp, frame: u64) {
+        let dock_width = (target.width - 48).clamp(1, 600);
         let dock_x = (target.width - dock_width) / 2;
         let dock_y = (target.height - Self::DOCK_HEIGHT - Self::BOTTOM_MARGIN).max(0);
-        rounded_rect(target, dock_x, dock_y, dock_width, Self::DOCK_HEIGHT, 16, 0x111a2b);
-        stroke_rect(target, dock_x, dock_y, dock_width, Self::DOCK_HEIGHT, 0x3a4964);
+        rounded_rect(
+            target,
+            dock_x,
+            dock_y,
+            dock_width,
+            Self::DOCK_HEIGHT,
+            16,
+            0x111a2b,
+        );
+        stroke_rect(
+            target,
+            dock_x,
+            dock_y,
+            dock_width,
+            Self::DOCK_HEIGHT,
+            0x3a4964,
+        );
 
         let count = DesktopApp::DOCK.len() as i32;
         let slot_width = dock_width / count.max(1);
         for (index, app) in DesktopApp::DOCK.iter().copied().enumerate() {
             let left = dock_x + index as i32 * slot_width;
             if app == active {
-                rounded_rect(target, left + 3, dock_y + 5, (slot_width - 6).max(1), 43, 10, 0x26334d);
+                rounded_rect(
+                    target,
+                    left + 3,
+                    dock_y + 5,
+                    (slot_width - 6).max(1),
+                    43,
+                    10,
+                    0x26334d,
+                );
             }
             let icon_color = app.accent();
             rounded_rect(target, left + 9, dock_y + 12, 14, 14, 5, icon_color);
             target.fill_rect(left + 13, dock_y + 16, 6, 6, 0x111a2b);
-            target.draw_text(left + 28, dock_y + 16, app.dock_label(), COLOR_TEXT, 1, app == active, false);
+            target.draw_text(
+                left + 28,
+                dock_y + 16,
+                app.dock_label(),
+                COLOR_TEXT,
+                1,
+                app == active,
+                false,
+            );
             if app == active {
-                rounded_rect(target, left + (slot_width / 2) - 3, dock_y + 48, 6, 3, 2, icon_color);
+                // Bounded triangle pulse: bright, calm, and integer-only.
+                let phase = ((frame / 2) % 16) as i32;
+                let pulse = (if phase < 8 { phase } else { 15 - phase }) * 10;
+                let pulse_color = mix(icon_color, 0xffffff, (pulse + 40) as u8);
+                rounded_rect(
+                    target,
+                    left + (slot_width / 2) - 4 - pulse / 40,
+                    dock_y + 48,
+                    8 + pulse / 20,
+                    3,
+                    2,
+                    pulse_color,
+                );
             }
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)] // palette and geometry are deliberately explicit
 fn paint_ribbon(
     target: &mut Framebuffer,
     frame: u64,
@@ -350,12 +588,20 @@ fn blend_pixel(target: &mut Framebuffer, x: i32, y: i32, source: u32, alpha: u8)
     for shift in [16, 8, 0] {
         let src = (source >> shift) & 0xff;
         let dst = (destination >> shift) & 0xff;
-        result |= (src * alpha + dst * inverse) / 255 << shift;
+        result |= ((src * alpha + dst * inverse) / 255) << shift;
     }
     target.pixels[index] = result;
 }
 
-fn rounded_rect(target: &mut Framebuffer, x: i32, y: i32, width: i32, height: i32, radius: i32, color: u32) {
+fn rounded_rect(
+    target: &mut Framebuffer,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    radius: i32,
+    color: u32,
+) {
     let width = width.max(0);
     let height = height.max(0);
     if width == 0 || height == 0 {
@@ -387,7 +633,7 @@ fn mix(a: u32, b: u32, t: u8) -> u32 {
     for shift in [16, 8, 0] {
         let left = (a >> shift) & 0xff;
         let right = (b >> shift) & 0xff;
-        color |= (left * inv + right * t) / 255 << shift;
+        color |= ((left * inv + right * t) / 255) << shift;
     }
     color
 }
@@ -448,5 +694,9 @@ mod tests {
         assert_eq!(DesktopApp::from_scancode(0x02), Some(DesktopApp::Overview));
         assert_eq!(DesktopApp::from_scancode(0x07), Some(DesktopApp::RenderLab));
         assert_eq!(DesktopApp::from_scancode(0x08), None);
+        assert_eq!(DesktopApp::from_digit('3'), Some(DesktopApp::Terminal));
+        assert_eq!(DesktopApp::from_digit('9'), None);
+        assert_eq!(DesktopApp::from_function(6), Some(DesktopApp::RenderLab));
+        assert_eq!(DesktopApp::from_function(7), None);
     }
 }

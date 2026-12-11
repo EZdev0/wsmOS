@@ -14,7 +14,11 @@ pub struct Framebuffer {
 impl Framebuffer {
     pub fn new(width: i32, height: i32) -> Self {
         let (w, h) = (width.max(1), height.max(1));
-        Framebuffer { width: w, height: h, pixels: vec![0xFFFFFF; (w * h) as usize] }
+        Framebuffer {
+            width: w,
+            height: h,
+            pixels: vec![0xFFFFFF; (w * h) as usize],
+        }
     }
 
     pub fn resize(&mut self, width: i32, height: i32) {
@@ -80,7 +84,17 @@ impl Framebuffer {
     }
 
     /// Draw one glyph scaled by an integer factor. Returns the advance in pixels.
-    pub fn draw_glyph(&mut self, x: i32, y: i32, c: char, color: u32, scale: i32, bold: bool, italic: bool) -> i32 {
+    #[allow(clippy::too_many_arguments)] // flat paint ABI used by layout and the desktop
+    pub fn draw_glyph(
+        &mut self,
+        x: i32,
+        y: i32,
+        c: char,
+        color: u32,
+        scale: i32,
+        bold: bool,
+        italic: bool,
+    ) -> i32 {
         let g = font::glyph(c);
         let gh = 8 * scale;
         if y + gh < 0 || y >= self.height || x + 9 * scale < 0 || x >= self.width {
@@ -90,7 +104,11 @@ impl Framebuffer {
             if *bits == 0 {
                 continue;
             }
-            let skew = if italic { (7 - row as i32) * scale / 4 } else { 0 };
+            let skew = if italic {
+                (7 - row as i32) * scale / 4
+            } else {
+                0
+            };
             for col in 0..8 {
                 if bits & (1 << col) != 0 {
                     let px = x + col * scale + skew;
@@ -106,7 +124,17 @@ impl Framebuffer {
     }
 
     /// Draw a string. Returns the total advance.
-    pub fn draw_text(&mut self, x: i32, y: i32, text: &str, color: u32, scale: i32, bold: bool, italic: bool) -> i32 {
+    #[allow(clippy::too_many_arguments)] // keep the call shape identical to draw_glyph
+    pub fn draw_text(
+        &mut self,
+        x: i32,
+        y: i32,
+        text: &str,
+        color: u32,
+        scale: i32,
+        bold: bool,
+        italic: bool,
+    ) -> i32 {
         let mut cx = x;
         for c in text.chars() {
             cx += self.draw_glyph(cx, y, c, color, scale, bold, italic);
@@ -162,7 +190,7 @@ mod tests {
         fb.clear(0xFFFFFF);
         let adv = fb.draw_text(0, 0, "Hi", 0, 2, false, false);
         assert_eq!(adv, 32);
-        assert!(fb.pixels.iter().any(|&p| p == 0));
+        assert!(fb.pixels.contains(&0));
     }
 
     #[test]

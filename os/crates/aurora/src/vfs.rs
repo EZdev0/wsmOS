@@ -89,10 +89,21 @@ impl Vfs {
     /// A file system with the default Aurora directory layout.
     pub fn new() -> Self {
         let mut v = Vfs::empty();
-        for d in ["/bin", "/etc", "/home", "/home/user", "/tmp", "/www", "/var"] {
+        for d in [
+            "/bin",
+            "/etc",
+            "/home",
+            "/home/user",
+            "/tmp",
+            "/www",
+            "/var",
+        ] {
             let _ = v.mkdir(d);
         }
-        let _ = v.write("/etc/os-release", b"NAME=\"Aurora OS\"\nVERSION=\"0.1.0\"\nID=aurora\nHOME_URL=\"about:home\"\n");
+        let _ = v.write(
+            "/etc/os-release",
+            b"NAME=\"Aurora OS\"\nVERSION=\"0.1.0\"\nID=aurora\nHOME_URL=\"about:home\"\n",
+        );
         let _ = v.write("/etc/hostname", b"aurora\n");
         let _ = v.write(
             "/home/user/welcome.txt",
@@ -157,7 +168,8 @@ impl Vfs {
             Some(_) => return Err(VfsError::NotADir),
             None => return Err(VfsError::NotFound),
         }
-        self.entries.insert(path.to_string(), Entry::File(data.to_vec()));
+        self.entries
+            .insert(path.to_string(), Entry::File(data.to_vec()));
         Ok(())
     }
 
@@ -186,7 +198,11 @@ impl Vfs {
             Some(_) => return Err(VfsError::NotADir),
             None => return Err(VfsError::NotFound),
         }
-        let prefix = if path == "/" { "/".to_string() } else { alloc::format!("{}/", path) };
+        let prefix = if path == "/" {
+            "/".to_string()
+        } else {
+            alloc::format!("{}/", path)
+        };
         let mut out = Vec::new();
         for (k, v) in self.entries.range(prefix.clone()..) {
             if !k.starts_with(&prefix) {
@@ -197,8 +213,16 @@ impl Vfs {
                 continue;
             }
             out.push(match v {
-                Entry::Dir => DirEntry { name: rest.to_string(), is_dir: true, size: 0 },
-                Entry::File(f) => DirEntry { name: rest.to_string(), is_dir: false, size: f.len() },
+                Entry::Dir => DirEntry {
+                    name: rest.to_string(),
+                    is_dir: true,
+                    size: 0,
+                },
+                Entry::File(f) => DirEntry {
+                    name: rest.to_string(),
+                    is_dir: false,
+                    size: f.len(),
+                },
             });
         }
         Ok(out)
@@ -217,7 +241,12 @@ impl Vfs {
             Some(Entry::Dir) => {}
         }
         let prefix = alloc::format!("{}/", path);
-        let children: Vec<String> = self.entries.keys().filter(|k| k.starts_with(&prefix)).cloned().collect();
+        let children: Vec<String> = self
+            .entries
+            .keys()
+            .filter(|k| k.starts_with(&prefix))
+            .cloned()
+            .collect();
         if !children.is_empty() && !recursive {
             return Err(VfsError::NotEmpty);
         }
@@ -244,7 +273,12 @@ impl Vfs {
             None => return Err(VfsError::NotFound),
         }
         let prefix = alloc::format!("{}/", from);
-        let keys: Vec<String> = self.entries.keys().filter(|k| *k == from || k.starts_with(&prefix)).cloned().collect();
+        let keys: Vec<String> = self
+            .entries
+            .keys()
+            .filter(|k| *k == from || k.starts_with(&prefix))
+            .cloned()
+            .collect();
         for k in keys {
             let v = self.entries.remove(&k).unwrap();
             let nk = alloc::format!("{}{}", to, &k[from.len()..]);
@@ -259,7 +293,10 @@ impl Vfs {
     }
 
     pub fn total_bytes(&self) -> usize {
-        self.entries.values().map(|e| if let Entry::File(f) = e { f.len() } else { 0 }).sum()
+        self.entries
+            .values()
+            .map(|e| if let Entry::File(f) = e { f.len() } else { 0 })
+            .sum()
     }
 
     pub fn count(&self) -> usize {
@@ -299,7 +336,9 @@ impl Vfs {
             let kind = data[i];
             let plen = u32_at(i + 1)?;
             i += 5;
-            let path = core::str::from_utf8(data.get(i..i + plen)?).ok()?.to_string();
+            let path = core::str::from_utf8(data.get(i..i + plen)?)
+                .ok()?
+                .to_string();
             i += plen;
             if !path.starts_with('/') {
                 return None;

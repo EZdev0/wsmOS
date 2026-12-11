@@ -39,7 +39,7 @@ impl Url {
             Some(p) => (&rest[..p], Some(rest[p + 1..].to_string())),
             None => (rest, None),
         };
-        let auth_end = rest.find(|c| c == '/' || c == '?').unwrap_or(rest.len());
+        let auth_end = rest.find(['/', '?']).unwrap_or(rest.len());
         let mut authority = &rest[..auth_end];
         let tail = &rest[auth_end..];
         if let Some(at) = authority.rfind('@') {
@@ -80,7 +80,13 @@ impl Url {
             tail.to_string()
         };
         path = normalize_path(&path);
-        Ok(Url { scheme, host: host.to_ascii_lowercase(), port, path, fragment })
+        Ok(Url {
+            scheme,
+            host: host.to_ascii_lowercase(),
+            port,
+            path,
+            fragment,
+        })
     }
 
     pub fn is_tls(&self) -> bool {
@@ -109,7 +115,10 @@ impl Url {
     pub fn resolve(&self, reference: &str) -> Result<Url, UrlError> {
         let r = reference.trim();
         if r.is_empty() {
-            return Ok(Url { fragment: None, ..self.clone() });
+            return Ok(Url {
+                fragment: None,
+                ..self.clone()
+            });
         }
         if has_scheme(r) {
             return Url::parse(r);
@@ -232,13 +241,31 @@ mod tests {
     #[test]
     fn resolves_relative() {
         let b = Url::parse("http://a.com/x/y/z.html?q=1").unwrap();
-        assert_eq!(b.resolve("../k.html").unwrap().to_string(), "http://a.com/x/k.html");
+        assert_eq!(
+            b.resolve("../k.html").unwrap().to_string(),
+            "http://a.com/x/k.html"
+        );
         assert_eq!(b.resolve("/root").unwrap().to_string(), "http://a.com/root");
-        assert_eq!(b.resolve("n.html").unwrap().to_string(), "http://a.com/x/y/n.html");
-        assert_eq!(b.resolve("//b.org/p").unwrap().to_string(), "http://b.org/p");
-        assert_eq!(b.resolve("?z=2").unwrap().to_string(), "http://a.com/x/y/z.html?z=2");
-        assert_eq!(b.resolve("#f").unwrap().to_string(), "http://a.com/x/y/z.html?q=1#f");
-        assert_eq!(b.resolve("https://c.io").unwrap().to_string(), "https://c.io/");
+        assert_eq!(
+            b.resolve("n.html").unwrap().to_string(),
+            "http://a.com/x/y/n.html"
+        );
+        assert_eq!(
+            b.resolve("//b.org/p").unwrap().to_string(),
+            "http://b.org/p"
+        );
+        assert_eq!(
+            b.resolve("?z=2").unwrap().to_string(),
+            "http://a.com/x/y/z.html?z=2"
+        );
+        assert_eq!(
+            b.resolve("#f").unwrap().to_string(),
+            "http://a.com/x/y/z.html?q=1#f"
+        );
+        assert_eq!(
+            b.resolve("https://c.io").unwrap().to_string(),
+            "https://c.io/"
+        );
         assert!(b.resolve("mailto:a@b.c").is_err());
     }
 

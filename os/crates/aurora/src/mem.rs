@@ -27,7 +27,12 @@ impl FrameAllocator {
         if rem != 0 {
             bitmap[words - 1] = !0u64 << rem;
         }
-        FrameAllocator { bitmap, total: total_frames, free: total_frames, next: 0 }
+        FrameAllocator {
+            bitmap,
+            total: total_frames,
+            free: total_frames,
+            next: 0,
+        }
     }
 
     pub fn total(&self) -> usize {

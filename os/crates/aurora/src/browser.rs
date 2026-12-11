@@ -105,7 +105,15 @@ impl Page {
         for item in &self.layout.items {
             match item {
                 Item::Rect { x, y, w, h, color } => fb.fill_rect(*x, *y - scroll_y, *w, *h, *color),
-                Item::Text { x, y, text, color, scale, bold, italic } => {
+                Item::Text {
+                    x,
+                    y,
+                    text,
+                    color,
+                    scale,
+                    bold,
+                    italic,
+                } => {
                     let sy = *y - scroll_y;
                     if sy + 8 * scale < 0 || sy > fb.height {
                         continue;
@@ -118,7 +126,12 @@ impl Page {
 
     /// Return the (resolved) link target at a document coordinate.
     pub fn hit_test(&self, x: i32, y: i32) -> Option<String> {
-        let l = self.layout.links.iter().rev().find(|l| x >= l.x && x < l.x + l.w && y >= l.y && y < l.y + l.h)?;
+        let l = self
+            .layout
+            .links
+            .iter()
+            .rev()
+            .find(|l| x >= l.x && x < l.x + l.w && y >= l.y && y < l.y + l.h)?;
         let raw = self.layout.hrefs.get(l.href)?;
         let lower = raw.trim().to_ascii_lowercase();
         if lower.starts_with("javascript:") || raw.trim().is_empty() {

@@ -68,6 +68,22 @@ its run is visible in the Actions tab.
 - Artifacts: `aurora-wasm-71c3624...` (109,553 bytes) and
   `aurora-images-71c3624...` (2,507,898 bytes).
 
+### Main-branch run 48884740615 - success (audit fixes, 106 tests)
+
+- Repository: <https://github.com/EZdev0/wsmOS>
+- Branch: `main`
+- Commit: `134fba3b1596a500668fa4b3c4b4a4e52ea3a5d1`
+- Event: push; run number 12, attempt 1
+- Conclusion: `success`, completed 2026-12-11 22:05:24 UTC
+- Run: <https://github.com/EZdev0/wsmOS/actions/runs/48884740615>
+- Both jobs passed. The verification job ran 106 unit + 19 integration tests,
+  Clippy on three targets, 27 Wasmtime checks, and the committed-preview ABI
+  check. The boot job passed the required `grub-mkrescue` build, 48 checks on
+  the direct ELF, 48 on the ISO, the data-only ISO rejection, 48 on the forced
+  fallback, and restored the primary image.
+- This commit adds the app-identity guard test, removes three unused window
+  helpers, and fixes the preview wording found in review.
+
 ### Main-branch run 48881649017 - success (merged desktop)
 
 - Repository: <https://github.com/EZdev0/wsmOS>

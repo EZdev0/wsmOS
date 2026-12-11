@@ -1,0 +1,20 @@
+# Rust build output and generated boot images
+/os/target/
+/os/dist/
+/target/
+/dist/
+*.elf
+*.iso
+*.wasm
+
+# Python tooling
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Editor and OS noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

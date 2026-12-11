@@ -1,0 +1,87 @@
+name: Rust OS CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Repository, Rust, WASM, and QEMU checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      CARGO_TERM_COLOR: always
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python verification tools
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: tools/requirements.txt
+
+      - name: Install repository-check dependencies
+        run: python -m pip install -r tools/requirements.txt
+
+      - name: Check repository structure, docs, TOML, YAML, and language scope
+        run: python scripts/check_repo.py
+
+      - name: Compile Python tooling
+        run: python -m compileall -q scripts os/scripts os/tests
+
+      - name: Install Rust toolchain and freestanding targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: x86_64-unknown-none,wasm32-unknown-unknown
+
+      - name: Test no_std Rust core
+        run: cargo test --manifest-path os/Cargo.toml -p aurora
+
+      - name: Run Clippy on supported targets
+        run: |
+          cargo clippy --manifest-path os/Cargo.toml -p aurora --all-targets
+          cargo clippy --manifest-path os/Cargo.toml -p aurora-wasm --target wasm32-unknown-unknown
+          cargo clippy --manifest-path os/Cargo.toml -p aurora-kernel --target x86_64-unknown-none
+
+      - name: Build WebAssembly module
+        run: ./os/scripts/build-wasm.sh
+
+      - name: Execute real WASM ABI with Wasmtime
+        run: python os/tests/wasm_smoke.py
+
+      - name: Install image and emulator tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends binutils grub-common grub-pc-bin qemu-system-x86 xorriso
+
+      - name: Build bootable kernel ELF and ISO
+        run: ./os/scripts/build-iso.sh
+
+      - name: Boot direct Multiboot kernel in QEMU
+        run: python os/scripts/qemu-test.py
+
+      - name: Boot GRUB ISO in QEMU
+        run: python os/scripts/qemu-test.py --iso
+
+      - name: Upload bootable images and WebAssembly module
+        uses: actions/upload-artifact@v4
+        with:
+          name: wsmos-aurora-${{ github.sha }}
+          path: |
+            os/dist/aurora-kernel.elf
+            os/dist/aurora.iso
+            os/dist/aurora.wasm
+          if-no-files-found: error
+          retention-days: 14

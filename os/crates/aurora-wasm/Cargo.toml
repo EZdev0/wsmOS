@@ -1,0 +1,12 @@
+[package]
+name = "aurora-wasm"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+aurora = { path = "../aurora" }
+dlmalloc = { version = "0.2", features = ["global"] }

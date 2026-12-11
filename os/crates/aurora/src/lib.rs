@@ -1,0 +1,51 @@
+//! # Aurora core
+//!
+//! A `no_std` (+ `alloc`) operating-system core shared by two targets:
+//!
+//! * `x86_64-unknown-none` – the bare-metal kernel (`crates/aurora-kernel`)
+//! * `wasm32-unknown-unknown` – a host-neutral C ABI module (`crates/aurora-wasm`)
+//!
+//! The WebAssembly build contains Rust code only; this repository does not ship
+//! a JavaScript desktop or browser host. Hardware and WebAssembly host access
+//! are explicit boundaries rather than hidden parts of the core.
+//!
+//! It contains:
+//!
+//! | module     | purpose                                                        |
+//! |------------|----------------------------------------------------------------|
+//! | `url`      | RFC 3986-style URL parser and relative reference resolver      |
+//! | `http`     | HTTP/1.1 request builder and response parser (chunked, etc.)   |
+//! | `html`     | forgiving HTML tokenizer + tree builder (arena DOM)            |
+//! | `css`      | CSS parser, selectors, specificity                             |
+//! | `style`    | cascade + computed style + user-agent stylesheet               |
+//! | `layout`   | block / inline / list / table layout engine                    |
+//! | `raster`   | software rasterizer (XRGB framebuffer)                         |
+//! | `font`     | 8x8 bitmap font access                                         |
+//! | `browser`  | page model, history, hit-testing, built-in `about:` pages      |
+//! | `vfs`      | in-memory virtual file system with (de)serialisation           |
+//! | `sched`    | preemptive priority round-robin scheduler model                |
+//! | `mem`      | bitmap physical frame allocator                                |
+//! | `shell`    | the `Os` object and its command interpreter                    |
+#![cfg_attr(not(test), no_std)]
+#![forbid(unsafe_code)]
+
+extern crate alloc;
+
+pub mod browser;
+pub mod css;
+pub mod desktop;
+pub mod font;
+pub mod html;
+pub mod http;
+pub mod layout;
+pub mod mem;
+pub mod pages;
+pub mod raster;
+pub mod sched;
+pub mod shell;
+pub mod style;
+pub mod url;
+pub mod vfs;
+
+/// Version string shown by `uname` and the about pages.
+pub const VERSION: &str = "0.1.0";

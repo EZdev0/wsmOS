@@ -10,7 +10,7 @@
 
 ## Rust-first runtime
 
-The kernel, desktop compositor, window manager, launcher, themes, browser/document engine, shell, VFS, scheduler model, WebAssembly ABI, and renderer are Rust. The small x86_64 bootstrap is inline assembly inside the Rust kernel crate. Repository tooling and QEMU automation are Python and shell. The only browser JavaScript in the repository is `docs/preview/host.js`, a single glue file that calls the WebAssembly C ABI for the published preview; it holds no OS logic and makes no network request.
+The kernel, desktop compositor, window manager, launcher, themes, browser/document engine, shell, VFS, scheduler model, WebAssembly ABI, and renderer are Rust. The small x86_64 bootstrap is inline assembly inside the Rust kernel crate. Repository tooling and QEMU automation are Python and shell. The only browser JavaScript in the repository is `docs/preview/host.js`, a single glue file that calls the WebAssembly C ABI for the published preview; it holds no OS logic and makes no third-party request.
 
 ## What is implemented
 
@@ -41,6 +41,7 @@ make test        # no_std core unit and integration tests
 make clippy      # Clippy for host, WASM, and kernel targets (warnings are errors)
 make wasm        # build os/dist/aurora.wasm and run its ABI under Wasmtime
 make preview     # copy the module to docs/preview and smoke-test the committed copy
+make preview-browser # drive the preview host in Chromium; needs Playwright (see Testing)
 make kernel      # build os/dist/aurora-kernel.elf
 make image       # build os/dist/aurora.iso (GRUB tools and xorriso; validated boot record)
 make qemu-test   # direct Multiboot ELF boot tests
@@ -68,7 +69,7 @@ See [keyboard controls and boot diagnostics](docs/BOOTING.md) and the [test matr
 
 `F1`-`F6` open or focus an app window in the kernel. The desktop is a floating window stack over one framebuffer; the focused window renders live page pixels, background windows show a labelled app card. In the browser preview, click a desktop icon or a dock slot, open the APPS launcher, or use the shortcuts shown in the top bar; the pointer drags, resizes, minimizes, maximizes, and closes windows.
 
-| Key | Action |
+| Kernel key | Action |
 | --- | --- |
 | `F1` ... `F6` | Open or focus Overview, Browser, Terminal, Files, Monitor, Render Lab |
 | `Alt+Tab` | Cycle the focused window |
@@ -81,6 +82,8 @@ See [keyboard controls and boot diagnostics](docs/BOOTING.md) and the [test matr
 | `Esc` | Close the launcher or leave the terminal |
 | Arrow / Page Up / Page Down | Scroll the focused page; the terminal pauses auto-follow |
 | Home / End | Jump to top / bottom; `End` resumes terminal follow |
+
+In the browser desktop, the pointer does the window work and the keyboard follows the same shortcuts, except that `Ctrl+T` opens the terminal window (the kernel uses it for the theme accent).
 
 The graphical terminal and the COM1 serial shell run the same shell commands (`help`, `ls /`, `cat /etc/os-release`, `ps`, `free`, `kinfo`, `tree /etc`, `theme cyan`, `poweroff`) against the same in-memory system. The files and processes shown by the shared core must not be confused with isolated user processes or on-disk storage.
 

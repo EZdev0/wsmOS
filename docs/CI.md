@@ -11,17 +11,17 @@ under the ignored `os/.tools/` prefix by `make tools`.
 
 | Command | Result |
 | --- | --- |
-| `python3 scripts/check_repo.py` | passed: 12 Markdown, 5 TOML, 1 YAML, 6 shell, 4 Python, 1 JavaScript/TypeScript file (the preview host) |
+| `python3 scripts/check_repo.py` | passed: 12 Markdown, 5 TOML, 1 YAML, 6 shell, 5 Python, 1 JavaScript/TypeScript file (the preview host) |
 | `make fmt-check` | passed |
 | `cargo test --manifest-path os/Cargo.toml -p aurora` | 120 unit + 19 integration tests passed |
 | `make clippy` | passed for host, wasm32, and x86_64-unknown-none with `-D warnings` |
 | `make wasm` | 38 Wasmtime smoke checks passed |
 | `make preview` | module copied to `docs/preview/aurora.wasm`; 38 ABI checks passed against the committed copy |
-| `make image` | `GRUB path: grub-mkrescue`; El Torito record present; 3,098,624 bytes |
+| `make image` | `GRUB path: grub-mkrescue`; El Torito record present; 3,106,816 bytes |
 | `./os/scripts/test-iso-guard.sh` | data-only ISO rejected |
 | `make qemu-test` | 48 QEMU checks passed (direct ELF) |
 | `make qemu-iso` | 48 QEMU checks passed (GRUB ISO from `grub-mkrescue`) |
-| forced fallback build and ISO boot | 48 QEMU checks passed; `GRUB path: grub-mkimage+xorriso`; 927,744 bytes |
+| forced fallback build and ISO boot | 48 QEMU checks passed; `GRUB path: grub-mkimage+xorriso`; 935,936 bytes |
 | `make verify` | exit 0; `verify: all local gates passed` |
 
 ## GitHub Actions

@@ -26,6 +26,7 @@ make qemu-test # direct ELF boot, 48 checks
 make qemu-iso  # GRUB ISO boot, 48 checks
 make verify    # one gate: checks, tests, WASM, both boots, fallback
 make preview   # rebuild docs/preview/aurora.wasm and smoke-test the copy
+make preview-browser # drive the preview host in Chromium (Playwright)
 ```
 
 ## What the current milestone covers
@@ -41,8 +42,9 @@ make preview   # rebuild docs/preview/aurora.wasm and smoke-test the copy
   `tree`, `stat`, `storage`, `theme`, `bookmark`, and `bookmarks` shell commands.
 - A bounded HTML/CSS renderer, an in-memory VFS, and a scheduler model in the
   shared `no_std` core.
-- 120 host unit tests, 19 host integration tests, 38 Wasmtime ABI checks, and
-  48 QEMU checks for each of the ELF, primary ISO, and fallback ISO paths.
+- 120 host unit tests, 19 host integration tests, 38 Wasmtime ABI checks, 15
+  preview browser checks, and 48 QEMU checks for each of the ELF, primary ISO,
+  and fallback ISO paths.
 - A self-contained WebAssembly desktop with wallpaper, icons, a clock, a dock,
   floating windows, seven usable apps, persistence, pointer and touch input;
   the committed module is re-tested by CI against the current ABI.

@@ -3,6 +3,49 @@
 Each entry records a real failure, its root cause, the fix, and the check that
 proves the fix. Dates are Europe/Berlin.
 
+## 2026-12-11 - Ctrl+K did nothing until the page was clicked
+
+**Symptom.** On a fresh desktop, the top bar advertised `CTRL+K LAUNCH`, but
+pressing `Ctrl+K` changed nothing. A pointer click first, then `Ctrl+K`, worked.
+
+**Root cause.** `host.js` attached `keydown` to the canvas only. The browser
+focus was on `<body>`, so the canvas listener never saw the key.
+
+**Fix.** The key handler is on `window`, and `canvas.focus()` runs after a
+successful start. The Rust session still ignores text unless a window has
+focus, so wallpaper typing stays inert.
+
+**Verification.** `os/tests/preview_browser.py` presses `Ctrl+K` before any
+pointer click and fails unless the launcher opens. CI runs this browser check.
+
+**Prevention.** Do not bind the only shortcut path to an element that has not
+received focus. Test the first keystroke, not only a later one.
+
+## 2026-12-11 - A cached old module made the live desktop fail after deployment
+
+**Symptom.** After the Pages deployment, `https://ezdev0.github.io/wsmOS/preview/`
+showed the new page title and loaded `host.js?v=2`, but `status()` failed with
+`TypeError: api.desktop_status_json is not a function`. The page still reported
+`ready() === true`.
+
+**Root cause.** The browser had cached the old 308,639-byte `aurora.wasm` from
+the previous deployment. The new host requested `aurora.wasm` with no version
+query, so the cache key was unchanged. The host also set `api` before it
+validated the required exports, and `ready()` tested only for `api`.
+
+**Fix.** `host.js` now fetches `aurora.wasm?v=3`, the same version as its script
+tag. `ready()` uses a `started` flag that is set only after `desktop_init` and
+the export check succeed, and a failed start clears `api`. `check_repo.py` now
+requires the versioned module URL in the host.
+
+**Verification.** A no-store fetch of the live module returned 495,104 bytes;
+the new page loaded and `status()` returned a desktop session in the browser.
+`node --check docs/preview/host.js`, `python3 scripts/check_repo.py`, and the
+38-check ABI suite pass.
+
+**Prevention.** Give every changed asset in a static deployment a changed URL.
+Do not report ready before the full initialization path succeeds.
+
 ## 2026-12-11 - The published preview opened as a tabbed terminal demo, not a desktop
 
 **Symptom.** `https://ezdev0.github.io/wsmOS/preview/` showed a page with

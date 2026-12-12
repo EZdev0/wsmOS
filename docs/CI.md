@@ -48,9 +48,32 @@ screen, an anti-aliased shell font, a glass dock, and frame-driven motion.
 | `cargo run -p aurora --example snapshot` | wrote boot, desktop, launcher, drag, and phone frames |
 
 `make preview-browser` was not run in this container because Chromium system
-libraries are absent. The GitHub Actions verification job runs it.
+libraries are absent. GitHub Actions ran it for commit `4e8bb1f`; all 21 checks
+passed in job 150631891971, step `Test the browser host input path`.
 
 ## GitHub Actions
+
+### Main-branch run 48974255687 - success (Rust boot screen and glass shell)
+
+- Repository: <https://github.com/EZdev0/wsmOS>
+- Branch: `main`
+- Commit: `4e8bb1f`
+- Event: push; run number 20, attempt 1
+- Conclusion: `success`, completed 2026-12-12 12:34:52 UTC
+- Run: <https://github.com/EZdev0/wsmOS/actions/runs/48974255687>
+- Pages build and deployment (48974254108): `success`; the published
+  `preview/` serves `host.js?v=6` and the 508,677-byte module.
+- Job `Repository, Rust, and WebAssembly verification` (150631891971):
+  `success`, completed 12:30:02 UTC. Repository checks, `rustfmt --check`,
+  128 unit + 19 integration tests, Clippy on three targets, the WebAssembly
+  build, 41 Wasmtime checks, the committed-preview ABI check, and the
+  21-check Chromium host test passed. The boot tap, Terminal, launcher,
+  reduced motion, and phone path ran in that job.
+- Job `QEMU boot verification (direct ELF, GRUB ISO, forced fallback)`
+  (150632269841): `success`, completed 12:34:52 UTC. The required
+  `grub-mkrescue` image, 48 checks on the direct ELF, 48 on the ISO, the
+  data-only ISO rejection, 48 on the forced fallback, the primary-image
+  restore, and the image upload passed.
 
 ### Main-branch run 48897467319 - success (browser desktop, final)
 

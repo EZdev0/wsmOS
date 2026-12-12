@@ -215,7 +215,7 @@ try:
     # The on-screen terminal is a second, independent path into the same shell:
     # PS/2 IRQ -> Rust scancode decoder -> kernel UI state -> Os::exec.
     monitor("sendkey 3"); time.sleep(1.0)
-    check("window shortcut focuses the terminal", wait_for("[ui] window=SYSTEM TERMINAL", timeout=5))
+    check("window shortcut focuses the terminal", wait_for("[ui] window=Terminal", timeout=5))
     refresh_viewport()
     terminal_before = shot("terminal.ppm")
     type_text("calc 42")
@@ -299,10 +299,10 @@ try:
     save_png(args.evidence_dir, "terminal-resumed", shot("terminal-resumed.ppm"))
 
     monitor("sendkey esc")
-    check("Esc returns to Overview", wait_for("[ui] window=SYSTEM OVERVIEW", timeout=5))
+    check("Esc returns to Overview", wait_for("[ui] window=System Overview", timeout=5))
     refresh_viewport()
     monitor("sendkey f6")
-    check("function keys open windows", wait_for("[ui] window=RENDER LAB", timeout=5))
+    check("function keys open windows", wait_for("[ui] window=Render Lab", timeout=5))
     refresh_viewport()
     monitor("sendkey f1"); time.sleep(0.8); refresh_viewport()
 

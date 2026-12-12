@@ -13,7 +13,7 @@ The checks are layered so shared algorithms, the real WebAssembly ABI, and the b
 | `make clippy` | Shared core, WASM target, and kernel target with `-D warnings` | Rust targets installed |
 | `make wasm` | Compiles the Rust module and runs the C ABI smoke suite against the actual `.wasm` | Rust WASM target, Python Wasmtime |
 | `make preview` | Rebuilds the module, copies it to `docs/preview/aurora.wasm`, and runs the 38-check ABI suite against that committed copy | Rust WASM target, Python Wasmtime |
-| `make preview-browser` | Starts a local server and drives `host.js` in Chromium: first-load `Ctrl+K`, icon click, terminal typing, theme, wallpaper blur, reload, touch drag, and the no-third-party-request check (17 checks). CI runs it; `make verify` does not install a browser | Playwright and Chromium |
+| `make preview-browser` | Starts a local server and drives `host.js` in Chromium: boot tap on a phone, first-load `Ctrl+K`, icon click, terminal typing, theme, wallpaper blur, reload, touch drag, and the no-third-party-request check (21 checks). CI runs it; `make verify` does not install a browser | Playwright and Chromium |
 | `make kernel` | Builds the freestanding kernel ELF image | Rust kernel target, `objcopy` |
 | `make tools` | Extracts GRUB, xorriso, and QEMU under the ignored `os/.tools/` prefix when the host has no root access; exits immediately when the host tools exist | Python 3.11+, network, `dpkg-deb` |
 | `make image` | Builds the GRUB BIOS ISO with `grub-mkrescue -d`, falls back to `grub-mkimage` + `xorriso` when needed, checks the Multiboot image when `grub-file` is present, and rejects an ISO without a full-line El Torito boot record | Kernel tools, GRUB tools, and `xorriso` |
@@ -33,22 +33,22 @@ This is the single local command for the full check. It requires the real
 rejects a data-only ISO, boots the forced `grub-mkimage` + `xorriso` fallback,
 and rebuilds the primary image at the end.
 
-Real output from 11 December 2026 (exit status 0):
+Real output from 12 December 2026 (exit status 0):
 
 ```text
-Repository checks passed: 12 Markdown files, 5 TOML files, 1 YAML workflow/config files, 6 shell scripts, 5 Python files, 1 JavaScript/TypeScript files.
-test result: ok. 120 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+Repository checks passed: 12 Markdown files, 5 TOML files, 1 YAML workflow/config files, 6 shell scripts, 6 Python files, 1 JavaScript/TypeScript files.
+test result: ok. 128 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
 test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
-38 Wasmtime smoke checks passed
-Built .../aurora-kernel.elf (396468 bytes)
+41 Wasmtime smoke checks passed
+Built .../aurora-kernel.elf (409888 bytes)
 ISO check: El Torito boot record present
-Built .../aurora.iso (3098624 bytes); GRUB path: grub-mkrescue
+Built .../aurora.iso (3112960 bytes); GRUB path: grub-mkrescue
 48 QEMU boot tests passed (ELF)
 48 QEMU boot tests passed (ISO)
 ISO guard rejected the data-only image
-Built .../aurora.iso (927744 bytes); GRUB path: grub-mkimage+xorriso
+Built .../aurora.iso (942080 bytes); GRUB path: grub-mkimage+xorriso
 48 QEMU boot tests passed (ISO)
-Built .../aurora.iso (3098624 bytes); GRUB path: grub-mkrescue
+Built .../aurora.iso (3112960 bytes); GRUB path: grub-mkrescue
 verify: all local gates passed
 ```
 
@@ -60,14 +60,14 @@ does not measure code coverage.
 
 - **Core tests** cover URL resolution, HTTP parsing, malformed/hostile HTML and CSS, style/layout behavior, framebuffer clipping and color conversion, desktop viewport/composition, keyboard decoding (shift, caps lock, releases, arrows, function keys, Ctrl/Alt/Tab), the window manager (open/focus/close/minimize/maximize/move/resize/clamp/cycle), app identity round-trips (digit, F-key, scancode, title, address, and dock label agree for every app), launcher ranking (including `files` above Terminal), themes (accent, wallpaper, motion, `set`), terminal scrollback/input bounds/history recall/line kill/marker translation/HTML escaping, VFS operations/snapshots, shell completion/`tree`/`stat`/`storage`/`bookmark`/`theme`, and scheduler accounting.
 - **Wasmtime smoke tests** call exported version, shell, VFS, URL, HTTP, browser-layout, pixel-render, link-hit-test, and history functions. They also drive the desktop ABI exactly as the browser host does: initialize a session, copy a full RGBA frame, tap an app icon, type into the focused terminal, run the shell, change the theme, drop focus on the wallpaper, resize to 400 px and 1400 px, and restore a VFS snapshot into the editor buffer. They inspect results from the compiled module rather than a mock or a hand-written WAT substitute. `make preview` runs the same suite against the committed `docs/preview/aurora.wasm`, so a stale preview module fails.
-- **Preview browser test** (`os/tests/preview_browser.py`) executes the real `host.js` in Chromium against a local static server. It presses `Ctrl+K` before any click, opens the Terminal from its icon, runs shell commands, clicks the wallpaper, reloads, uses a real touch tap and a CDP title drag at 400 px, and rejects any request outside the test origin. It also has the screenshot mode described below. CI installs Chromium and runs `make preview-browser`; `make verify` stays browser-free.
+- **Preview browser test** (`os/tests/preview_browser.py`) executes the real `host.js` in Chromium against a local static server. It waits for the boot readiness flag, presses `Enter`, checks the desktop and the launcher shortcut before any click, opens the Terminal from its icon, runs shell commands, clicks the wallpaper, reloads, uses a real touch tap and a CDP title drag at 400 px, and rejects any request outside the test origin. It also has the screenshot mode described below. CI installs Chromium and runs `make preview-browser`; `make verify` stays browser-free.
 - **QEMU tests** read the real serial console, issue shell commands, verify timer ticks and both worker counters advance, exercise the in-memory VFS, inject keyboard events, and compare framebuffer screendumps (the crop comes from the kernel's boot geometry, and the animated backdrop is excluded, so a time-only change cannot fake an app switch). They focus the terminal, type `calc 42` one key at a time, assert the serial log and UI counter, confirm the terminal pixels change, and type `open x` to verify marker translation. The window-manager block opens every app, checks `windows`/`focusapp`, cycles with `Alt+Tab`, opens and filters the launcher (`Ctrl+K`, `files`, `Enter`), cycles the theme (`Ctrl+T`), minimizes (`Ctrl+M`), and closes (`Ctrl+W`). Shell checks cover `tree /etc`, `stat /etc/hostname`, `theme`, `bookmark`, and `bookmarks`. Three typed `help` runs overflow the 64-line scrollback; the test asserts auto-follow, `Page Up` pause, `Home`, and `End` resume. The same flow boots either the direct ELF or the GRUB ISO. `--session-dir` writes the ordered PNG evidence; `--evidence-dir` writes the terminal scroll frames.
 - **Repository checks** parse every project TOML and YAML file, reject duplicate YAML keys and invalid workflow structure, require pinned action versions, syntax-check bash and Python files, check local Markdown links/newlines, require core docs, fail if JavaScript/TypeScript source files or a root Node package appear outside the one preview host, and verify that `docs/preview/index.html` loads exactly one local `host.js`, that `ASSET_VERSION` matches the script version, that the module URL is versioned, and that no remote asset is loaded.
 
 ## Local baseline
 
-On 11 December 2026 `make verify` produced 120 unit and 19 integration tests,
-38 Wasmtime ABI checks, and 48 QEMU checks for each of the direct ELF, primary
+On 12 December 2026 `make verify` produced 128 unit and 19 integration tests,
+41 Wasmtime ABI checks, and 48 QEMU checks for each of the direct ELF, primary
 ISO, and forced fallback ISO paths. The primary ISO was built with
 `GRUB path: grub-mkrescue`; the fallback reported
 `GRUB path: grub-mkimage+xorriso`. The same run rejected a data-only ISO and
@@ -87,8 +87,7 @@ python3 os/scripts/qemu-test.py --iso --session-dir docs/images/boot-session
 | File | What the frame shows |
 | --- | --- |
 | `images/boot-session/boot-01.png` | SeaBIOS reports `Booting from DVD/CD...` |
-| `images/boot-session/boot-02.png` | First Rust desktop frame; floating Overview window and live `IP` counter |
-| `images/boot-session/boot-03.png` | Later boot frame; the live `IP` counter advanced |
+| `images/boot-session/boot-02.png` | First desktop frame after boot: the Overview window over the new glass shell |
 | `images/boot-session/terminal-command.png` | Graphical terminal after typing `calc 42`; output `42` |
 | `images/boot-session/terminal-overflow.png` | Terminal after three `help` runs; output overflows the viewport |
 | `images/boot-session/workspace-files.png` | Files window listing the in-memory VFS and its working directory |
@@ -115,51 +114,58 @@ python3 -m http.server 3000 -d docs
 # open http://127.0.0.1:3000/preview/
 ```
 
-On 11 December 2026 Playwright runs against the published page and a local
-server reported:
+The current shell opens on a Rust-painted boot screen. The screen reports the
+shared core state, the VFS node count, and the ten-app manifest. Readiness is
+structural: the session exists only after the core, VFS, shell, and window
+manager are built, so `Enter` or a tap works immediately. The screen then lifts
+away over 260 ms of host time; `desktop_animating()` tells the host when another
+frame is needed, and the host returns to its idle cadence when the motion
+settles. The motion switch and `prefers-reduced-motion` skip the lift and the
+window scale.
 
-- the page opened directly into a desktop: wallpaper, a grid of seven icons
-  (Terminal, Files, Editor, Settings, Monitor, Calculator, Documents), a top
-  bar with the local clock, and a six-app dock; there are no tabs and no
-  top-level app switch;
-- clicking the Terminal icon opened a window; `ls /` listed the VFS,
-  `calc (2+3)*4` returned `20`, and `theme cyan` changed the accent on the top
-  bar, icons, dock, window borders, and app headings;
-- clicking Settings, then the `amber accent` row, changed the theme; clicking
-  Calculator keys produced `7`, `75`, then `75` after `=`; Files listed and
-  opened `/home/user/notes.txt`; Documents opened its four notes; Monitor showed
-  live scheduler and allocator data; typing in Editor saved into the same VFS;
-- with two windows open, Alt+Tab changed focus, the amber dot minimized, the
-  window strip restored the minimized window, the green dot maximized and
-  restored, the bottom-right corner resized (1075x579 to 915x459), and the pink
-  dot closed the window;
-- a drag on the title bar moved the Terminal from 162,128 to 262,201; at
-  1400x900 every window stayed inside the bounds; at 400x640 a touch tap opened
-  a window and a touch drag moved it, and every window stayed inside the screen;
-- after a wallpaper click, `focus` was `-1` and typed text did not reach the
-  shell (`input` stayed empty);
-- a reload kept the theme (`cyan`) and the editor note (111 bytes); the note
-  was written by typing into the Editor window;
-- the page loaded only its own `host.js` and `aurora.wasm` (the committed
-  module is 492,637 bytes, `wc -c docs/preview/aurora.wasm`); it makes no
-  third-party request (`check_repo.py` enforces the one local script and no
-  remote asset).
+Local checks on 12 December 2026 for this revision:
 
-The final deployment was rechecked after the asset-version fix: the page loaded
-`host.js?v=4`, the module fetch returned 492,637 bytes, `Ctrl+K` opened the
-launcher with no prior click, and the seven icons, clock, dock, windows, shell,
-theme, reload, and touch drag still worked. The screenshots below were captured
-from that deployment in a fresh browser context.
+| Check | Result |
+| --- | --- |
+| `cargo test --manifest-path os/Cargo.toml -p aurora` | 128 unit + 19 integration tests passed |
+| `cargo clippy` on host, `wasm32-unknown-unknown`, and `x86_64-unknown-none` | passed with `-D warnings` |
+| `os/tests/wasm_smoke.py` | 41 Wasmtime ABI checks passed |
+| `python3 scripts/check_repo.py` | passed: 12 Markdown, 5 TOML, 1 YAML, 6 shell, 6 Python, 1 JavaScript/TypeScript file |
+| `cargo run -p aurora --example snapshot` | wrote boot, desktop, launcher, drag, and phone frames |
 
-Screenshots, all at the final module:
+The Chromium host suite now waits for the boot readiness flag, presses `Enter`,
+and then checks the desktop, the launcher shortcut, the seven icons, the shell,
+focus loss, the editor file across a reload, and the touch drag at 400 px. It
+contains 21 checks and runs in CI; this rootless container cannot launch
+Chromium, so the same core flows were also checked by hand in the Freebuff
+cloud browser at 1400 and 400 px: boot tap, Terminal, `calc 42`, launcher,
+reduced motion, and a phone-size tap.
+
+Screenshots, generated by the shared compositor through
+`os/crates/aurora/examples/snapshot.rs`:
 
 | File | Viewport | What it shows |
 | --- | --- | --- |
-| `docs/images/preview-desktop.png` | 1400x900 | The desktop with the Terminal window after `ls /`, `calc (2+3)*4`, and `theme cyan` |
+| `docs/images/preview-boot.png` | 1400x900 | The boot screen with the wordmark, orbit, live VFS count, and Enter action |
+| `docs/images/preview-desktop.png` | 1400x900 | The desktop with the Terminal window after `ls /` and `calc (2+3)*4` |
+| `docs/images/preview-launcher.png` | 1400x900 | The launcher over the running desktop, with the ten-app manifest |
 | `docs/images/preview-window-drag.png` | 1400x900 | The same window after a title-bar drag |
-| `docs/images/preview-phone.png` | 400x640 | The desktop at phone width: icon grid, clock, window strip, dock |
+| `docs/images/preview-phone.png` | 400x640 | The desktop at phone width: two icon columns, clock, and six-slot dock |
 
-Regenerate all three from the committed page with one command:
+Regenerate the compositor snapshots, then convert them to PNG:
+
+```sh
+cargo run --release --manifest-path os/Cargo.toml -p aurora \
+  --example snapshot -- /tmp/aurora
+```
+
+```python
+from PIL import Image
+for name in ("boot", "desktop", "launcher", "drag", "phone"):
+    Image.open(f"/tmp/aurora-{name}.ppm").save(f"docs/images/preview-{name}.png")
+```
+
+A browser capture uses the same host test as CI:
 
 ```sh
 make preview
@@ -168,10 +174,8 @@ python3 -m playwright install --with-deps chromium
 python3 os/tests/preview_browser.py --screenshots docs/images
 ```
 
-The script serves `docs/`, uses a 1400x900 viewport for the desktop and drag
-images, and a 400x640 touch viewport for the phone image. CI runs the same host
-test without `--screenshots`. `make verify` does not install a browser; it
-proves the module ABI and the desktop input path.
+`make verify` does not install a browser; it proves the module ABI and the
+shared desktop input path.
 
 ## Terminal overflow evidence
 
@@ -200,7 +204,7 @@ python os/scripts/qemu-test.py --evidence-dir docs/images
 `.github/workflows/ci.yml` has two jobs. **Repository, Rust, and WebAssembly
 verification** runs the repository checks (which include Python and bash
 syntax and the preview boundary), `rustfmt --check`, Rust core tests,
-target-aware Clippy with `-D warnings`, the WebAssembly build, 38 Wasmtime
+target-aware Clippy with `-D warnings`, the WebAssembly build, 41 Wasmtime
 checks, the committed preview module's ABI checks, and the WASM artifact
 upload. **QEMU boot verification (direct ELF, GRUB ISO, forced fallback)**
 installs GRUB and QEMU, builds the images, boots both primary paths, rejects a

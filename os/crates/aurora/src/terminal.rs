@@ -159,17 +159,18 @@ impl Terminal {
             body.push_str(&escape_html(line));
             body.push('\n');
         }
+        // The page painter does not apply `pre` padding, so one blank line
+        // keeps the first row off the cream title bar.
+        body.insert(0, '\n');
         body.push_str(&escape_html(prompt));
         body.push_str(&escape_html(&self.input));
         body.push(if cursor_visible { '_' } else { ' ' });
         format!(
             "<html><head><title>Aurora Terminal</title><style>\
-             body{{background:#070d18;color:#dbe7ff;margin:0;padding:10px 16px;font-size:15px}}\
-             h1{{color:#71e6b1;font-size:20px;margin:0 0 8px 0}}\
-             pre{{background:#0a1424;color:#c9f7dd;padding:10px 12px;border:1px solid #2f4a63;font-size:14px;margin:0}}\
-             .dim{{color:#8ea6c8;font-size:14px}}\
-             </style></head><body><h1>Terminal / Rust shell</h1><pre>{}</pre>\
-             <p class=dim>Live Rust shell. The same code runs in the kernel and in this session.</p></body></html>",
+             body{{background:#0a100c;color:#dbe7d6;margin:0;padding:0;font-size:15px}}\
+             pre{{background:#0a100c;color:#d5e7cf;padding:18px 20px;border:0;font-size:14px;margin:0}}\
+             .dim{{color:#8ea08a;font-size:14px}}\
+             </style></head><body><pre>{}</pre></body></html>",
             body
         )
     }

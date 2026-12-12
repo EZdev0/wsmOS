@@ -28,6 +28,28 @@ under the ignored `os/.tools/` prefix by `make tools`.
 container does not have. The CI verification job installs Playwright and
 Chromium and runs the host test on every push; its result is recorded below.
 
+## Local shell revision, 12 December 2026
+
+Environment: the same rootless Ubuntu 24.04 container, Rust 1.100.1, Python
+3.12, and the extracted `os/.tools/` prefix. The desktop now has a Rust boot
+screen, an anti-aliased shell font, a glass dock, and frame-driven motion.
+
+| Command | Result |
+| --- | --- |
+| `python3 scripts/check_repo.py` | passed: 12 Markdown, 5 TOML, 1 YAML, 6 shell, 6 Python, 1 JavaScript/TypeScript file |
+| `make fmt-check` | passed |
+| `cargo test --manifest-path os/Cargo.toml -p aurora` | 128 unit + 19 integration tests passed |
+| `cargo clippy` on host, `wasm32-unknown-unknown`, and `x86_64-unknown-none` | passed with `-D warnings` |
+| `make wasm` | 41 Wasmtime smoke checks passed |
+| `make preview` | 41 ABI checks passed against the committed 508,677-byte module |
+| `make image` | `GRUB path: grub-mkrescue`; El Torito record present; 3,112,960 bytes; kernel ELF 409,888 bytes |
+| `make qemu-iso` / forced fallback | 48 QEMU checks each; fallback image 942,080 bytes |
+| `make verify` | exit 0; `verify: all local gates passed` |
+| `cargo run -p aurora --example snapshot` | wrote boot, desktop, launcher, drag, and phone frames |
+
+`make preview-browser` was not run in this container because Chromium system
+libraries are absent. The GitHub Actions verification job runs it.
+
 ## GitHub Actions
 
 ### Main-branch run 48897467319 - success (browser desktop, final)

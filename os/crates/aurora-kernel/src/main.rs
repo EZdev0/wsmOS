@@ -517,6 +517,7 @@ impl Ui {
                 maximized: window.maximized,
                 content: if is_focused { Some(&page) } else { None },
                 scroll: if is_focused { self.scroll } else { 0 },
+                enter: 100,
             });
         }
         let results = apps::launch_filter(&self.launcher_query);
@@ -530,6 +531,7 @@ impl Ui {
                 launcher_query: &self.launcher_query,
                 status,
                 clock: None,
+                shell: aurora::desktop::Shell::desktop(),
             },
         );
         if let Some(display) = &self.display {
@@ -896,6 +898,7 @@ pub extern "C" fn kmain() -> ! {
                     } else {
                         0
                     },
+                    vfs_entries: kernel.os.vfs.count(),
                 };
                 (html, status)
             };

@@ -61,7 +61,11 @@ def status(page) -> dict:
 
 def ready(page) -> None:
     page.wait_for_function("window.__wsmo && window.__wsmo.ready()", timeout=20000)
-    page.wait_for_timeout(250)
+    # The boot screen accepts Enter only after the Rust core reports readiness.
+    page.wait_for_function(
+        "window.__wsmo.status().includes('\"ready\":true')", timeout=20000
+    )
+    page.wait_for_timeout(120)
 
 
 def main() -> int:
@@ -106,6 +110,12 @@ def main() -> int:
             ready(page)
             check("the page reports ready after desktop_init", page.evaluate("window.__wsmo.ready()"))
             current = status(page)
+            check("the boot screen is shown first", current["phase"] == "boot", current.get("phase"))
+            check("the Rust core reports boot readiness", current["ready"], current.get("ready"))
+            page.keyboard.press("Enter")
+            page.wait_for_timeout(600)
+            current = status(page)
+            check("Enter opens the desktop", current["phase"] == "desktop", current.get("phase"))
             check("the desktop starts with seven icons", len(current["icons"]) == 7, current["icons"])
             check("no window is open at start", current["focus"] == -1, current["focus"])
             initial_editor = current["editorBytes"]
@@ -161,6 +171,8 @@ def main() -> int:
 
             page.reload(wait_until="load")
             ready(page)
+            page.keyboard.press("Enter")
+            page.wait_for_timeout(600)
             current = status(page)
             check("a reload keeps the chosen theme", current["theme"] == "cyan", current["theme"])
             check("a reload keeps the editor file", current["editorBytes"] == saved_editor, current["editorBytes"])
@@ -180,6 +192,14 @@ def main() -> int:
             mobile = phone.new_page()
             mobile.goto(base + "?touch=1", wait_until="load")
             ready(mobile)
+            # A phone has no Enter key: tapping the boot screen must enter.
+            mobile.touchscreen.tap(200, 400)
+            mobile.wait_for_timeout(600)
+            check(
+                "a boot tap opens the desktop",
+                status(mobile)["phase"] == "desktop",
+                status(mobile)["phase"],
+            )
             current = status(mobile)
             terminal = next(icon for icon in current["icons"] if icon["app"] == "Terminal")
             mobile.touchscreen.tap(
@@ -225,6 +245,8 @@ def main() -> int:
                 visual = shot.new_page()
                 visual.goto(base + "?shots=1", wait_until="load")
                 ready(visual)
+                visual.keyboard.press("Enter")
+                visual.wait_for_timeout(600)
                 visual.mouse.click(
                     terminal["x"] + terminal["w"] / 2,
                     terminal["y"] + terminal["h"] / 2,
@@ -254,6 +276,8 @@ def main() -> int:
                 visual = phone_shot.new_page()
                 visual.goto(base + "?shot=phone", wait_until="load")
                 ready(visual)
+                visual.keyboard.press("Enter")
+                visual.wait_for_timeout(600)
                 current = status(visual)
                 terminal = next(icon for icon in current["icons"] if icon["app"] == "Terminal")
                 visual.touchscreen.tap(
@@ -265,7 +289,7 @@ def main() -> int:
                 visual.keyboard.press("Enter")
                 visual.wait_for_timeout(300)
                 rect = status(visual)["windows"][0]
-                visual.touchscreen.tap(rect["x"] + rect["w"] - 81, rect["y"] + 21)
+                visual.touchscreen.tap(rect["x"] + 17, rect["y"] + 21)
                 visual.wait_for_timeout(250)
                 visual.screenshot(path=str(args.screenshots / "preview-phone.png"))
                 phone_shot.close()

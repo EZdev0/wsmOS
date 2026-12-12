@@ -3,6 +3,53 @@
 Each entry records a real failure, its root cause, the fix, and the check that
 proves the fix. Dates are Europe/Berlin.
 
+## 2026-12-12 - The boot gate made the Wasmtime icon check fail
+
+**Symptom.** After the shell gained a boot screen, `os/tests/wasm_smoke.py`
+failed at `icon tap opens and focuses a window`. The status still reported no
+focused app.
+
+**Root cause.** `desktop_init` now leaves the session in `ShellPhase::Boot`.
+The test clicked the icon before the boot screen was ready and before pressing
+`Enter`, so the session consumed the click as boot input and never opened a
+window. The test assumed the first frame was already a desktop.
+
+**Fix.** The ABI test renders 20 frames, sends `Enter`, renders 20 frames, and
+asserts `phase == "desktop"` and `desktop_animating() == 0` before it clicks.
+The Chromium suite waits for `"ready":true` and presses `Enter` after every
+load.
+
+**Verification.** `os/tests/wasm_smoke.py` now reports 41 checks passed.
+`cargo test -p aurora` includes boot-gate and motion-settling tests.
+
+**Prevention.** A new blocking state needs a host-level transition check, and
+frame-driven tests must advance the animation clock instead of assuming the
+first render is interactive.
+
+**Follow-up, same day.** The 18-frame gate was itself a fake readiness signal.
+The audit noted that the core is synchronous, so `boot_ready()` now returns the
+structural `ready` field and both the boot button and input use it. The screen
+still waits for `Enter` or a tap, but never for a timer.
+
+## 2026-12-12 - Host leaked one WASM allocation per draw and per key
+
+**Symptom.** The audit showed that `writeString()` called `aur_alloc` for the
+clock on every frame and for every key, and never called `aur_free`. The new
+60 fps boot loop made the leak continuous until the user entered.
+
+**Root cause.** `callString` and the raw key path kept the pointer only long
+enough for the call and dropped it. `restoreFiles` did the same with the saved
+VFS buffer.
+
+**Fix.** One `withString` wrapper frees in a `finally` block, `callString` uses
+it, and `fs_restore` frees its buffer after the copy. Motion now also uses
+`desktop_tick(ms)` so durations do not depend on refresh rate, the wallpaper
+variants are distinct again, and reduced motion skips boot and window motion.
+
+**Verification.** 128 unit + 19 integration tests and 41 Wasmtime checks pass.
+A live Chromium session re-ran the boot loop plus the desktop flows; the
+21-check CI script repeats them on every push.
+
 ## 2026-12-11 - Ctrl+K did nothing until the page was clicked
 
 **Symptom.** On a fresh desktop, the top bar advertised `CTRL+K LAUNCH`, but

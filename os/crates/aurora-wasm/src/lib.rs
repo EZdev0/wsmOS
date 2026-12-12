@@ -183,6 +183,20 @@ pub extern "C" fn desktop_clock(ptr: *const u8, len: usize) {
     desk().set_clock(s(ptr, len));
 }
 
+/// Host monotonic clock in milliseconds. Motion durations are measured in
+/// time, so a 120 Hz display does not play the shell twice as fast.
+#[no_mangle]
+pub extern "C" fn desktop_tick(ms: u32) {
+    desk().set_time(ms);
+}
+
+/// Non-zero while the shell needs the next animation frame. The host draws
+/// immediately while this is set and then falls back to its idle cadence.
+#[no_mangle]
+pub extern "C" fn desktop_animating() -> i32 {
+    desk().animating() as i32
+}
+
 #[no_mangle]
 pub extern "C" fn desktop_status_json() -> i32 {
     ret_str(&desk().status_json())

@@ -20,7 +20,9 @@
 //! | `style`    | cascade + computed style + user-agent stylesheet               |
 //! | `layout`   | block / inline / list / table layout engine                    |
 //! | `raster`   | software rasterizer (XRGB framebuffer)                         |
-//! | `font`     | 8x8 bitmap font access                                         |
+//! | `font`     | 8x8 bitmap font access for documents and the terminal          |
+//! | `ui_font`  | generated anti-aliased atlas for the shell chrome              |
+//! | `ui_text`  | proportional shell text measurement and blending               |
 //! | `input`    | PS/2 set-1 keyboard decoder (shift, ctrl, alt, extended keys)  |
 //! | `terminal` | bounded scrollback, line editor, history recall, local page    |
 //! | `wm`       | window stack, focus, minimize, maximize, keyboard move/resize  |
@@ -54,6 +56,8 @@ pub mod shell;
 pub mod style;
 pub mod terminal;
 pub mod theme;
+pub mod ui_font;
+pub mod ui_text;
 pub mod url;
 pub mod vfs;
 pub mod wm;

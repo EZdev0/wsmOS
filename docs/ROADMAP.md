@@ -10,7 +10,7 @@ This roadmap separates current evidence from future goals. A checked box means c
 - [x] Timer-driven ring-0 kernel-thread switching exercised by the QEMU harness.
 - [x] Rust software compositor and shared HTML/CSS/layout/raster engine, with a keyboard-controlled floating desktop.
 - [x] Floating window manager (`wm.rs`): focus, z-order, minimize, close, maximize, move, resize, cycle, bounds clamp.
-- [x] Ranked app launcher (`Ctrl+K`), theme system, window strip, and dock.
+- [x] Ranked app launcher (`Ctrl+K`), theme system, animated boot screen, glass dock, and launcher motion.
 - [x] Set-1 keyboard decoder and an in-desktop terminal that runs the shared Rust shell (typed input, scrollback, history, completion, command output).
 - [x] In-memory VFS, files view, `tree`/`stat`/`storage`, URL/HTTP parsing, and raw C-ABI WebAssembly build.
 - [x] Self-contained WebAssembly preview with terminal, files, browser-local persistence, and the Rust renderer; CI re-tests the committed module.

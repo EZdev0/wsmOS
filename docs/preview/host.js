@@ -14,7 +14,7 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const VFS_KEY = "wsmo.vfs.v1";
 const THEME_KEY = "wsmo.theme.v1";
-const ASSET_VERSION = "4";
+const ASSET_VERSION = "6";
 let api = null;
 let dirty = true;
 let lastDraw = 0;
@@ -36,9 +36,19 @@ function readResult() {
   return decoder.decode(new Uint8Array(api.memory.buffer, pointer, length));
 }
 
-function callString(fn, text) {
+function withString(text, fn) {
   const [pointer, length] = writeString(text);
-  return fn(pointer, length);
+  try {
+    return fn(pointer, length);
+  } finally {
+    api.aur_free(pointer, length);
+  }
+}
+
+function callString(fn, text) {
+  return withString(text, function (pointer, length) {
+    return fn(pointer, length);
+  });
 }
 
 function status() {
@@ -76,7 +86,7 @@ function resize() {
 
 function draw(now) {
   if (!api) return;
-  api.desktop_clock(...writeString(clockText()));
+  callString(api.desktop_clock, clockText());
   const pointer = api.desktop_render();
   const width = api.desktop_width();
   const height = api.desktop_height();
@@ -104,9 +114,11 @@ function draw(now) {
 
 function schedule() {
   requestAnimationFrame(function tick(now) {
-    // A drag or a key marks the frame dirty. The clock repaints twice a second
-    // so the wallpaper animation and time stay current without a busy loop.
-    if (dirty || now - lastDraw > 500) {
+    // The Rust shell owns the motion clock. `desktop_animating` is set while
+    // the boot screen, the window opening, or the launcher needs the next
+    // frame; after that the host repaints twice a second for the wallpaper.
+    api.desktop_tick(Math.round(now));
+    if (dirty || api.desktop_animating() !== 0 || now - lastDraw > 500) {
       draw(now);
       dirty = false;
     }
@@ -154,7 +166,11 @@ function restoreFiles() {
     for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
     const pointer = api.aur_alloc(Math.max(1, bytes.length));
     new Uint8Array(api.memory.buffer, pointer, bytes.length).set(bytes);
-    return api.fs_restore(pointer, bytes.length) === 0;
+    try {
+      return api.fs_restore(pointer, bytes.length) === 0;
+    } finally {
+      api.aur_free(pointer, bytes.length);
+    }
   } catch (error) {
     return false;
   }
@@ -199,8 +215,9 @@ function keyEvent(event) {
       event.preventDefault();
     }
   }
-  const [pointer, length] = writeString(named);
-  const handled = api.desktop_key(pointer, length, character, mod ? 1 : 0, alt ? 1 : 0, shift ? 1 : 0);
+  const handled = withString(named, function (pointer, length) {
+    return api.desktop_key(pointer, length, character, mod ? 1 : 0, alt ? 1 : 0, shift ? 1 : 0);
+  });
   if (handled !== 0) {
     dirty = true;
     persistSoon();
@@ -219,7 +236,9 @@ function installInput() {
     pointer(0, event);
   });
   canvas.addEventListener("pointermove", function (event) {
-    if (event.buttons || event.pointerType === "touch") pointer(1, event);
+    // Mouse moves without a button drive the dock hover; the core ignores the
+    // event unless the highlighted slot changes.
+    pointer(1, event);
   });
   canvas.addEventListener("pointerup", function (event) {
     pointer(2, event);
@@ -257,13 +276,20 @@ async function start() {
     if (!response.ok) throw new Error("HTTP " + response.status);
     const module = await WebAssembly.instantiate(await response.arrayBuffer(), {});
     api = module.instance.exports;
-    for (const name of ["desktop_init", "desktop_render", "desktop_pointer", "desktop_key", "desktop_status_json"]) {
+    for (const name of ["desktop_init", "desktop_tick", "desktop_render", "desktop_pointer", "desktop_key", "desktop_animating", "desktop_status_json"]) {
       if (typeof api[name] !== "function") throw new Error("the module is missing " + name + "; run make preview");
     }
     api.desktop_init(canvas.width, canvas.height);
     started = true;
     restoreFiles();
     restoreTheme();
+    try {
+      if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        callString(api.desktop_apply_theme, "motion=off");
+      }
+    } catch (error) {
+      /* The switch is optional; motion stays on. */
+    }
     api.os_tick(50);
     installInput();
     canvas.focus({ preventScroll: true });

@@ -152,13 +152,30 @@ def main() -> int:
     # ------------------------------------------------------------- desktop
     # These calls are the exact host-to-core path that docs/preview/host.js
     # uses: initialize, copy the RGBA framebuffer, click, type, resize.
+    def desktop_key(named: str, ch: int = 0, ctrl: int = 0, alt: int = 0, shift: int = 0) -> int:
+        pointer, length = put(named)
+        try:
+            return exports["desktop_key"](store, pointer, length, ch, ctrl, alt, shift)
+        finally:
+            exports["aur_free"](store, pointer, length)
+
     exports["desktop_init"](store, 900, 600)
     desktop = json.loads(result_text(exports["desktop_status_json"](store)) or "null")
+    check("the boot screen owns the first frame", desktop["phase"] == "boot")
     check("desktop starts without an open window", desktop["focus"] == -1 and desktop["windows"] == [])
     check("desktop starts with seven app icons", len(desktop["icons"]) == 7, str(desktop["icons"]))
 
     width = exports["desktop_width"](store)
     height = exports["desktop_height"](store)
+    for _ in range(20):
+        exports["desktop_render"](store)
+    desktop_key("Enter")
+    for _ in range(20):
+        exports["desktop_render"](store)
+    desktop = json.loads(result_text(exports["desktop_status_json"](store)) or "null")
+    check("Enter leaves the boot screen", desktop["phase"] == "desktop", desktop["phase"])
+    check("the animation clock reports an idle desktop", exports["desktop_animating"](store) == 0)
+
     pixels_pointer = exports["desktop_render"](store)
     pixels = bytes(memory.read(store, pixels_pointer, pixels_pointer + width * height * 4))
     colors = {pixels[offset : offset + 4] for offset in range(0, width * height * 4, 4000)}
@@ -171,13 +188,6 @@ def main() -> int:
     exports["desktop_pointer"](store, 2, tap_x, tap_y)
     desktop = json.loads(result_text(exports["desktop_status_json"](store)) or "null")
     check("icon tap opens and focuses a window", desktop["focusedApp"] == "Terminal")
-
-    def desktop_key(named: str, ch: int = 0, ctrl: int = 0, alt: int = 0, shift: int = 0) -> int:
-        pointer, length = put(named)
-        try:
-            return exports["desktop_key"](store, pointer, length, ch, ctrl, alt, shift)
-        finally:
-            exports["aur_free"](store, pointer, length)
 
     for character in "calc (2+3)*4":
         desktop_key("", ord(character))

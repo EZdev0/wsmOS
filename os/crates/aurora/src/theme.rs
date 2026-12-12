@@ -89,17 +89,17 @@ impl Wallpaper {
 
     pub fn top(self) -> u32 {
         match self {
-            Wallpaper::Field => 0x07101f,
-            Wallpaper::Grid => 0x0a1420,
-            Wallpaper::Noir => 0x07080b,
+            Wallpaper::Field => 0x20352a,
+            Wallpaper::Grid => 0x17271f,
+            Wallpaper::Noir => 0x1d2220,
         }
     }
 
     pub fn bottom(self) -> u32 {
         match self {
-            Wallpaper::Field => 0x17142d,
-            Wallpaper::Grid => 0x101b2c,
-            Wallpaper::Noir => 0x11141a,
+            Wallpaper::Field => 0x090f0b,
+            Wallpaper::Grid => 0x070d09,
+            Wallpaper::Noir => 0x060807,
         }
     }
 

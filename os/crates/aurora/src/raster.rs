@@ -96,6 +96,62 @@ impl Framebuffer {
         }
     }
 
+    /// Mix one pixel with the destination using 8-bit alpha.
+    pub fn blend_pixel(&mut self, x: i32, y: i32, color: u32, alpha: u8) {
+        let clip = self.clip;
+        if x < clip[0] || y < clip[1] || x >= clip[2] || y >= clip[3] {
+            return;
+        }
+        if alpha == 0 {
+            return;
+        }
+        if alpha == 255 {
+            self.pixels[(y * self.width + x) as usize] = color & 0x00ff_ffff;
+            return;
+        }
+        let index = (y * self.width + x) as usize;
+        let destination = self.pixels[index];
+        let a = alpha as u32;
+        let inverse = 255 - a;
+        let mut result = 0;
+        for shift in [16, 8, 0] {
+            let source = (color >> shift) & 0xff;
+            let backdrop = (destination >> shift) & 0xff;
+            result |= ((source * a + backdrop * inverse) / 255) << shift;
+        }
+        self.pixels[index] = result;
+    }
+
+    /// Blend a solid rectangle, clipped to the framebuffer and the active clip.
+    pub fn blend_rect(&mut self, x: i32, y: i32, width: i32, height: i32, color: u32, alpha: u8) {
+        let x0 = x.max(self.clip[0]);
+        let y0 = y.max(self.clip[1]);
+        let x1 = (x.saturating_add(width)).min(self.clip[2]);
+        let y1 = (y.saturating_add(height)).min(self.clip[3]);
+        if x1 <= x0 || y1 <= y0 || alpha == 0 {
+            return;
+        }
+        if alpha == 255 {
+            self.fill_rect(x, y, width, height, color);
+            return;
+        }
+        let a = alpha as u32;
+        let inverse = 255 - a;
+        for row in y0..y1 {
+            let start = (row * self.width + x0) as usize;
+            let end = (row * self.width + x1) as usize;
+            for pixel in &mut self.pixels[start..end] {
+                let mut result = 0;
+                for shift in [16, 8, 0] {
+                    let source = (color >> shift) & 0xff;
+                    let backdrop = (*pixel >> shift) & 0xff;
+                    result |= ((source * a + backdrop * inverse) / 255) << shift;
+                }
+                *pixel = result;
+            }
+        }
+    }
+
     pub fn get(&self, x: i32, y: i32) -> u32 {
         if x < 0 || y < 0 || x >= self.width || y >= self.height {
             0

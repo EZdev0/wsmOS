@@ -12,7 +12,8 @@
 use crate::apps;
 use crate::browser::Page;
 use crate::desktop::{
-    content_rect, DesktopApp, DesktopRenderer, DesktopStatus, Rect, Session, WindowView,
+    content_rect, DesktopApp, DesktopRenderer, DesktopStatus, Rect, Session, Shell, ShellPhase,
+    WindowView,
 };
 use crate::raster::Framebuffer;
 use crate::shell::Os;
@@ -24,6 +25,9 @@ use alloc::vec::Vec;
 
 const EDITOR_PATH: &str = "/home/user/notes.txt";
 const EDITOR_LIMIT: usize = 4000;
+const ENTER_MS: u32 = 260;
+const WINDOW_MS: u32 = 170;
+const LAUNCHER_MS: u32 = 140;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DragMode {
@@ -144,6 +148,15 @@ pub struct DesktopSession {
     drag: Option<Drag>,
     size: (i32, i32),
     frame: u64,
+    stage: ShellPhase,
+    enter: u8,
+    now_ms: u32,
+    started_ms: Option<u32>,
+    enter_started: Option<u32>,
+    launcher_started: Option<u32>,
+    hover: Option<usize>,
+    open_times: Vec<(u32, u32)>,
+    ready: bool,
 }
 
 impl DesktopSession {
@@ -186,11 +199,143 @@ impl DesktopSession {
             drag: None,
             size: (width, height),
             frame: 0,
+            stage: ShellPhase::Boot,
+            enter: 0,
+            now_ms: 0,
+            started_ms: None,
+            enter_started: None,
+            launcher_started: None,
+            hover: None,
+            open_times: Vec::new(),
+            // Every subsystem above is constructed before this value exists,
+            // so the boot screen's ready state is structural, not a timer.
+            ready: true,
         }
     }
 
     pub fn size(&self) -> (i32, i32) {
         self.size
+    }
+
+    /// The boot screen is ready as soon as the session exists: the shared
+    /// core, VFS, shell, and window manager are already constructed. The host
+    /// reads this through the status JSON instead of guessing a frame count.
+    pub fn boot_ready(&self) -> bool {
+        self.ready
+    }
+
+    /// Supply the host's monotonic millisecond clock. The kernel does not use
+    /// `DesktopSession`; host tests that never call this keep the 16 ms frame
+    /// fallback, so motion durations stay stable at any refresh rate.
+    pub fn set_time(&mut self, ms: u32) {
+        self.now_ms = ms;
+        if self.started_ms.is_none() {
+            self.started_ms = Some(ms);
+        }
+    }
+
+    fn clock_ms(&self) -> u32 {
+        if self.now_ms > 0 {
+            self.now_ms
+        } else {
+            (self.frame as u32).saturating_mul(16)
+        }
+    }
+
+    fn boot_elapsed(&self) -> u32 {
+        match self.started_ms {
+            Some(start) => self.now_ms.saturating_sub(start),
+            None => (self.frame as u32).saturating_mul(16),
+        }
+    }
+
+    fn percent(elapsed: u32, total: u32) -> u8 {
+        ((elapsed.min(total) * 100) / total.max(1)) as u8
+    }
+
+    pub fn phase_name(&self) -> &'static str {
+        match self.stage {
+            ShellPhase::Boot => "boot",
+            ShellPhase::Entering => "entering",
+            ShellPhase::Desktop => "desktop",
+        }
+    }
+
+    /// Leave the boot screen. Readiness is real; a user with motion reduced
+    /// goes straight to the desktop without the lift animation.
+    pub fn enter_workspace(&mut self) -> bool {
+        if self.stage != ShellPhase::Boot || !self.boot_ready() {
+            return false;
+        }
+        if self.os.theme.motion {
+            self.stage = ShellPhase::Entering;
+            self.enter = 0;
+            self.enter_started = Some(self.clock_ms());
+        } else {
+            self.stage = ShellPhase::Desktop;
+            self.enter = 100;
+        }
+        self.dirty = true;
+        true
+    }
+
+    fn launcher_progress(&self) -> u8 {
+        if !self.launcher {
+            return 0;
+        }
+        if !self.os.theme.motion {
+            return 100;
+        }
+        match self.launcher_started {
+            Some(start) => Self::percent(self.clock_ms().saturating_sub(start), LAUNCHER_MS),
+            None => 100,
+        }
+    }
+
+    fn window_progress(&self, id: u32) -> u8 {
+        if !self.os.theme.motion {
+            return 100;
+        }
+        match self.open_times.iter().find(|(window, _)| *window == id) {
+            Some((_, start)) => Self::percent(self.clock_ms().saturating_sub(*start), WINDOW_MS),
+            None => 100,
+        }
+    }
+
+    /// True while the shell needs the next animation frame. The host calls
+    /// this every animation frame and draws only while it is set, so the
+    /// desktop goes quiet after the motion ends and reduced motion is static.
+    pub fn animating(&self) -> bool {
+        if !self.os.theme.motion {
+            return false;
+        }
+        if self.stage != ShellPhase::Desktop {
+            return true;
+        }
+        if self.launcher && self.launcher_progress() < 100 {
+            return true;
+        }
+        self.wm
+            .windows()
+            .iter()
+            .any(|window| self.window_progress(window.id) < 100)
+    }
+
+    fn set_launcher(&mut self, open: bool) {
+        self.launcher = open;
+        self.launcher_started = if open { Some(self.clock_ms()) } else { None };
+        self.hover = None;
+        self.dirty = true;
+    }
+
+    fn restart_window_animation(&mut self, id: u32) {
+        let now = self.clock_ms();
+        self.open_times.retain(|(window, _)| *window != id);
+        self.open_times.push((id, now));
+    }
+
+    fn forget_window(&mut self, id: u32) {
+        self.open_times.retain(|(window, _)| *window != id);
     }
 
     pub fn resize(&mut self, width: i32, height: i32) {
@@ -227,7 +372,11 @@ impl DesktopSession {
     }
 
     pub fn open(&mut self, app: DesktopApp) {
-        self.wm.open(app);
+        let id = self.wm.open(app);
+        if !self.open_times.iter().any(|(window, _)| *window == id) {
+            let now = self.clock_ms();
+            self.open_times.push((id, now));
+        }
         if app == DesktopApp::Docs {
             self.docs_page = None;
         }
@@ -246,21 +395,26 @@ impl DesktopSession {
             let id = window.id;
             self.wm.close(id);
         }
+        self.open_times.clear();
         self.dirty = true;
     }
 
     // ---------------------------------------------------------------- pointer
 
     pub fn pointer_down(&mut self, x: i32, y: i32) -> bool {
+        if self.stage != ShellPhase::Desktop {
+            self.enter_workspace();
+            return true;
+        }
         self.dirty = true;
         if self.launcher {
             return self.launcher_click(x, y);
         }
 
-        // The top-bar APPS button opens the launcher, so every app stays
-        // reachable after windows cover the icon grid.
+        // The top-bar launcher button opens the application grid, so every
+        // app stays reachable after windows cover the icon column.
         if DesktopRenderer::menu_rect().contains(x, y) {
-            self.launcher = !self.launcher;
+            self.set_launcher(true);
             self.query.clear();
             return true;
         }
@@ -269,31 +423,7 @@ impl DesktopSession {
         // above it, so a dock click must not fall through to the desktop.
         for (index, app) in DesktopApp::DOCK.iter().copied().enumerate() {
             if DesktopRenderer::dock_slot_rect(index, self.size.0, self.size.1).contains(x, y) {
-                self.open(app);
-                return true;
-            }
-        }
-
-        // Window strip: every open window, including minimized ones, can be
-        // focused from its label. This is the taskbar for apps that are not
-        // in the six-slot dock.
-        let mut strip_windows: Vec<(u32, u32, DesktopApp, bool)> = self
-            .wm
-            .windows()
-            .iter()
-            .map(|window| (window.z, window.id, window.app, window.minimized))
-            .collect();
-        strip_windows.sort_by_key(|(z, _, _, _)| *z);
-        let labels: Vec<(&str, bool)> = strip_windows
-            .iter()
-            .map(|(_, _, app, minimized)| (apps::entry(*app).short, *minimized))
-            .collect();
-        for (index, (_, id, _, _)) in strip_windows.iter().enumerate() {
-            if DesktopRenderer::strip_item_rect(index, self.size.0, self.size.1, &labels)
-                .contains(x, y)
-            {
-                self.wm.focus(*id);
-                self.dirty = true;
+                self.activate_dock(app);
                 return true;
             }
         }
@@ -325,6 +455,7 @@ impl DesktopSession {
             }
             if DesktopRenderer::close_rect(rect).contains(x, y) {
                 self.wm.close(id);
+                self.forget_window(id);
                 return true;
             }
             if DesktopRenderer::minimize_rect(rect).contains(x, y) {
@@ -370,14 +501,49 @@ impl DesktopSession {
             }
         }
 
-        // The wallpaper takes focus away and closes the launcher.
+        // The wallpaper or an empty top-bar area takes focus away.
         self.wm.blur();
+        self.hover = None;
         true
+    }
+
+    fn activate_dock(&mut self, app: DesktopApp) {
+        let focused = self.wm.focused_id();
+        let found = self
+            .wm
+            .windows()
+            .iter()
+            .find(|window| window.app == app)
+            .map(|window| (window.id, window.minimized));
+        match found {
+            Some((id, minimized)) => {
+                if !minimized && focused == Some(id) {
+                    self.wm.minimize(id);
+                } else {
+                    self.wm.focus(id);
+                    if minimized {
+                        self.restart_window_animation(id);
+                    }
+                }
+            }
+            None => self.open(app),
+        }
+        self.dirty = true;
     }
 
     pub fn pointer_move(&mut self, x: i32, y: i32) -> bool {
         let Some(drag) = self.drag else {
-            return false;
+            let hover = DesktopApp::DOCK.iter().enumerate().find_map(|(index, _)| {
+                DesktopRenderer::dock_slot_rect(index, self.size.0, self.size.1)
+                    .contains(x, y)
+                    .then_some(index)
+            });
+            if hover == self.hover {
+                return false;
+            }
+            self.hover = hover;
+            self.dirty = true;
+            return true;
         };
         let Some(window) = self.wm.windows().iter().find(|w| w.id == drag.id) else {
             self.drag = None;
@@ -385,6 +551,7 @@ impl DesktopSession {
         };
         let rect = window.rect;
         self.dirty = true;
+        self.hover = None;
         match drag.mode {
             DragMode::Move => {
                 let moved = Rect::new(
@@ -442,14 +609,14 @@ impl DesktopSession {
         let results = apps::launch_filter(&self.query);
         let panel = DesktopRenderer::launcher_rect(self.size.0, self.size.1, results.len());
         if !panel.contains(x, y) {
-            self.launcher = false;
+            self.set_launcher(false);
             return true;
         }
         for (index, app) in results.iter().copied().enumerate() {
             if DesktopRenderer::launcher_row_rect(index, self.size.0, self.size.1, results.len())
                 .contains(x, y)
             {
-                self.launcher = false;
+                self.set_launcher(false);
                 self.query.clear();
                 self.open(app);
                 return true;
@@ -563,6 +730,12 @@ impl DesktopSession {
         alt: bool,
         shift: bool,
     ) -> bool {
+        if self.stage != ShellPhase::Desktop {
+            if key_name == "Enter" || key_name == " " {
+                self.enter_workspace();
+            }
+            return true;
+        }
         if alt && key_name == "Tab" {
             if self.wm.cycle().is_some() {
                 self.scroll = 0;
@@ -571,9 +744,8 @@ impl DesktopSession {
             return true;
         }
         if ctrl && key_name.eq_ignore_ascii_case("k") {
-            self.launcher = !self.launcher;
+            self.set_launcher(!self.launcher);
             self.query.clear();
-            self.dirty = true;
             return true;
         }
         if ctrl {
@@ -588,7 +760,10 @@ impl DesktopSession {
                     return true;
                 }
                 "w" => {
-                    self.wm.close_focused();
+                    if let Some(id) = self.wm.focused_id() {
+                        self.wm.close(id);
+                        self.forget_window(id);
+                    }
                     self.dirty = true;
                     return true;
                 }
@@ -678,13 +853,13 @@ impl DesktopSession {
     fn launcher_key(&mut self, key_name: &str, ch: Option<char>, _ctrl: bool) -> bool {
         match key_name {
             "Escape" => {
-                self.launcher = false;
+                self.set_launcher(false);
                 self.query.clear();
             }
             "Enter" => {
                 let results = apps::launch_filter(&self.query);
                 if let Some(app) = results.first().copied() {
-                    self.launcher = false;
+                    self.set_launcher(false);
                     self.query.clear();
                     self.open(app);
                 }
@@ -790,6 +965,20 @@ impl DesktopSession {
         self.resize(target.width, target.height);
         self.ensure_pages();
         self.frame = self.frame.wrapping_add(1);
+        if self.stage == ShellPhase::Entering {
+            if let Some(start) = self.enter_started {
+                self.enter = Self::percent(self.clock_ms().saturating_sub(start), ENTER_MS);
+                if self.enter >= 100 {
+                    self.stage = ShellPhase::Desktop;
+                }
+            }
+        }
+        if self.stage == ShellPhase::Desktop {
+            self.enter = 100;
+        }
+        if !self.launcher {
+            self.hover = None;
+        }
 
         let focused = self.wm.focused_id();
         let mut windows: Vec<_> = self.wm.windows().to_vec();
@@ -811,6 +1000,7 @@ impl DesktopSession {
                 } else {
                     0
                 },
+                enter: self.window_progress(window.id),
             })
             .collect();
 
@@ -820,6 +1010,7 @@ impl DesktopSession {
             allocator_used_kib: self.os.frames.used_frames() as u64 * 4,
             allocator_total_kib: self.os.frames.total() as u64 * 4,
             animation_frame: self.frame,
+            vfs_entries: self.os.vfs.count(),
         };
         DesktopRenderer::render(
             target,
@@ -835,6 +1026,14 @@ impl DesktopSession {
                 launcher_query: &self.query,
                 status,
                 clock: Some(&self.clock),
+                shell: Shell {
+                    phase: self.stage,
+                    enter: self.enter,
+                    launcher_enter: self.launcher_progress(),
+                    hover: self.hover,
+                    ready: self.ready,
+                    time_ms: self.boot_elapsed(),
+                },
             },
         );
     }
@@ -1094,6 +1293,11 @@ impl DesktopSession {
     pub fn status_json(&self) -> String {
         let mut out = String::from("{\"size\":[");
         out.push_str(&format!("{},{}],", self.size.0, self.size.1));
+        out.push_str(&format!(
+            "\"phase\":\"{}\",\"ready\":{},",
+            self.phase_name(),
+            self.boot_ready()
+        ));
         match self.wm.focused_id() {
             Some(id) => out.push_str(&format!("\"focus\":{},", id)),
             None => out.push_str("\"focus\":-1,"),
@@ -1345,8 +1549,45 @@ mod tests {
     use super::*;
     use crate::theme::Accent;
 
+    /// A session that already passed the boot screen. Tests that exercise the
+    /// boot flow build the session directly and advance it by hand.
     fn session() -> DesktopSession {
-        DesktopSession::new(1200, 800)
+        let mut session = DesktopSession::new(1200, 800);
+        session.frame = 24;
+        assert!(session.enter_workspace());
+        session.enter = 100;
+        session.stage = ShellPhase::Desktop;
+        session.dirty = true;
+        session
+    }
+
+    #[test]
+    fn the_ready_boot_screen_blocks_text_until_a_tap_enters() {
+        let mut session = DesktopSession::new(400, 640);
+        assert_eq!(session.phase_name(), "boot");
+        assert!(session.status_json().contains("\"ready\":true"));
+        type_text(&mut session, "x");
+        assert_eq!(session.terminal.input(), "");
+        // The boot screen is ready as soon as the session exists, so one tap
+        // enters without waiting for a frame counter.
+        assert!(session.pointer_down(200, 300));
+        assert_ne!(session.phase_name(), "boot");
+        let mut fb = Framebuffer::new(400, 640);
+        session.render(&mut fb);
+        assert!(!session.status_json().contains("\"phase\":\"boot\""));
+    }
+
+    #[test]
+    fn reduced_motion_skips_boot_and_window_motion() {
+        let mut session = DesktopSession::new(800, 600);
+        session.os.theme.motion = false;
+        assert!(!session.animating());
+        assert!(session.enter_workspace());
+        assert_eq!(session.phase_name(), "desktop");
+        session.open(DesktopApp::Terminal);
+        let id = session.wm.focused_id().expect("the opened window");
+        assert_eq!(session.window_progress(id), 100);
+        assert!(!session.animating());
     }
 
     fn click_icon(session: &mut DesktopSession, app: DesktopApp) -> bool {
@@ -1402,6 +1643,11 @@ mod tests {
         assert!(click_icon(&mut session, DesktopApp::Terminal));
         assert_eq!(session.wm.focused_app(), Some(DesktopApp::Terminal));
         assert_eq!(session.wm.count(), 1);
+        // A window covers the icon column until it is moved away.
+        let rect = session.wm.focused().unwrap().rect;
+        session.pointer_down(rect.x + 200, rect.y + 15);
+        session.pointer_move(rect.x + 500, rect.y + 15);
+        session.pointer_up();
         assert!(click_icon(&mut session, DesktopApp::Calculator));
         assert_eq!(session.wm.count(), 2);
         assert_eq!(session.wm.focused_app(), Some(DesktopApp::Calculator));
@@ -1445,8 +1691,8 @@ mod tests {
         let mut session = session();
         assert!(click_icon(&mut session, DesktopApp::Files));
         let before = session.wm.focused().unwrap().rect;
-        session.pointer_down(before.x + 60, before.y + 12);
-        session.pointer_move(before.x + 120, before.y + 52);
+        session.pointer_down(before.x + 200, before.y + 12);
+        session.pointer_move(before.x + 260, before.y + 52);
         session.pointer_up();
         let moved = session.wm.focused().unwrap().rect;
         assert_eq!(moved.x, before.x + 60);
@@ -1525,7 +1771,9 @@ mod tests {
         session.pointer_down(x, y);
         assert_eq!(session.os.theme.accent, Accent::Cyan);
 
-        assert!(click_icon(&mut session, DesktopApp::Calculator));
+        session.key("k", None, true, false, false);
+        type_text(&mut session, "calculator");
+        session.key("Enter", None, false, false, false);
         session.render(&mut fb);
         let (x, y) = find_link(&session, "calc/7").expect("seven key");
         session.pointer_down(x, y);
@@ -1540,18 +1788,60 @@ mod tests {
     }
 
     #[test]
-    fn a_minimized_window_restores_from_the_strip() {
+    fn a_minimized_window_restores_from_the_launcher() {
         let mut session = session();
         assert!(click_icon(&mut session, DesktopApp::Calculator));
         let id = session.wm.focused_id().unwrap();
         assert!(session.wm.minimize_focused());
         assert!(session.wm.focused_id().is_none());
-        let labels = [(apps::entry(DesktopApp::Calculator).short, true)];
-        let rect = DesktopRenderer::strip_item_rect(0, session.size.0, session.size.1, &labels);
-        assert!(rect.width > 0);
-        session.pointer_down(rect.x + 4, rect.y + 4);
+        session.key("k", None, true, false, false);
+        type_text(&mut session, "calc");
+        session.key("Enter", None, false, false, false);
         assert_eq!(session.wm.focused_id(), Some(id));
         assert!(!session.wm.focused().unwrap().minimized);
+    }
+
+    #[test]
+    fn window_opening_and_launcher_motion_settle_after_their_frames() {
+        let mut session = session();
+        assert!(!session.animating());
+        session.open(DesktopApp::Terminal);
+        assert!(session.animating());
+        let mut fb = Framebuffer::new(1200, 800);
+        for _ in 0..12 {
+            session.render(&mut fb);
+        }
+        assert!(!session.animating(), "the opening animation did not settle");
+        session.key("k", None, true, false, false);
+        assert!(session.animating());
+        for _ in 0..10 {
+            session.render(&mut fb);
+        }
+        assert!(!session.animating(), "the launcher did not settle");
+    }
+
+    #[test]
+    fn the_dock_toggles_a_focused_window_and_lifts_on_hover() {
+        let mut session = session();
+        assert!(click_icon(&mut session, DesktopApp::Terminal));
+        let id = session.wm.focused_id().unwrap();
+        let slot = DesktopApp::DOCK
+            .iter()
+            .position(|app| *app == DesktopApp::Terminal)
+            .unwrap();
+        let rect = DesktopRenderer::dock_slot_rect(slot, session.size.0, session.size.1);
+        assert!(session.pointer_move(rect.x + 5, rect.y + 5));
+        assert!(session.status_json().contains("\"phase\":\"desktop\""));
+        assert!(session.pointer_down(rect.x + rect.width / 2, rect.y + rect.height / 2));
+        assert!(
+            session
+                .wm
+                .windows()
+                .iter()
+                .find(|window| window.id == id)
+                .unwrap()
+                .minimized
+        );
     }
 
     #[test]

@@ -46,6 +46,7 @@ parser = argparse.ArgumentParser(description="Boot and exercise the wsmOS Aurora
 parser.add_argument("--iso", action="store_true", help="boot dist/aurora.iso through GRUB instead of direct Multiboot loading")
 parser.add_argument("--evidence-dir", help="write selected PNG evidence images to this directory")
 parser.add_argument("--session-dir", help="write an ordered PNG screen session: boot, terminal, and workspaces")
+parser.add_argument("--app-screenshots", help="write full-screen and document-viewport PNGs for the five kernel app pages")
 args = parser.parse_args()
 artifact = ISO if args.iso else KERNEL
 if not os.path.isfile(artifact):
@@ -136,6 +137,55 @@ def save_png(directory, name, data):
     with open(os.path.join(directory, name + ".png"), "wb") as image:
         image.write(ppm_to_png(data))
 
+def crop_ppm(data, box):
+    """Crop a binary P6 screendump to the document viewport the kernel logged."""
+    parts = data.split(b"\n", 3)
+    if len(parts) != 4 or parts[0] != b"P6":
+        raise ValueError("unexpected screendump format")
+    width, height = map(int, parts[1].split())
+    pixels = parts[3]
+    left, top, right, bottom = box
+    left, top = max(0, left), max(0, top)
+    right, bottom = min(width, right), min(height, bottom)
+    if right <= left or bottom <= top:
+        raise ValueError(f"empty viewport crop {box} for {width}x{height}")
+    rows = b"".join(pixels[(y * width + left) * 3:(y * width + right) * 3] for y in range(top, bottom))
+    return b"P6\n%d %d\n255\n" % (right - left, bottom - top) + rows
+
+def page_metrics(data):
+    """Measure cream paper coverage and mean luminance of a P6 page viewport.
+
+    Both documented page tones count as cream paper: the body (#f6f7f4) and
+    the hero/card/table tint (#eef0e8). Counting only the body tone would fail
+    a card-heavy document even though no dark chrome is on screen.
+    """
+    parts = data.split(b"\n", 3)
+    width, height = map(int, parts[1].split())
+    pixels = parts[3]
+    total = width * height
+    paper = 0
+    body = 0
+    luma = 0
+    for index in range(0, total * 3, 3):
+        r, g, b = pixels[index], pixels[index + 1], pixels[index + 2]
+        on_body = abs(r - 246) <= 8 and abs(g - 247) <= 8 and abs(b - 244) <= 8
+        on_card = abs(r - 238) <= 8 and abs(g - 240) <= 8 and abs(b - 232) <= 8
+        if on_body:
+            body += 1
+        if on_body or on_card:
+            paper += 1
+        luma += (r * 299 + g * 587 + b * 114) // 1000
+    return paper / total, body / total, luma / total
+
+def wait_for_new(mark, text, timeout=8):
+    """Wait for a line that appears after `mark`, not one from an earlier step."""
+    end = time.time() + timeout
+    while time.time() < end:
+        pump()
+        if text.encode() in buf[mark:]:
+            return True
+    return False
+
 def refresh_viewport():
     """Read the focused window's content rectangle from the kernel's log.
 
@@ -162,12 +212,13 @@ def screen_content(data):
     return b"".join(rows)
 
 passed = 0
-def check(name, cond, info=""):
+def check(name, cond, info="", evidence=False):
     global passed
     if not cond:
         print(f"FAIL - {name} {info}")
         qemu.kill(); sys.exit(1)
-    passed += 1; print(f"ok - {name}")
+    passed += 1
+    print(f"ok - {name}" + (f" [{info}]" if evidence and info else ""))
 
 try:
     # A short, real screen session. The first frames show QEMU launch and the
@@ -369,6 +420,46 @@ try:
     cmd("open about:home")
     check("shell: bookmark stores a URL", "saved about:home" in cmd("bookmark"))
     check("shell: bookmarks lists the stored URL", "about:home" in cmd("bookmarks"))
+
+    # Real QEMU screenshots of every kernel app page the desktop shares with
+    # the browser build. The crop comes from the kernel's logged content rect,
+    # and the pixel gates prove each surface is cream paper, not dark chrome.
+    if args.app_screenshots:
+        pages = [
+            ("overview", "f1", None, "[ui] window=System Overview"),
+            ("browser", "f2", None, "[ui] window=Horizon Browser"),
+            ("editor", None, "editor", "[ui] window=Editor"),
+            ("settings", None, "settings", "[ui] window=Settings"),
+            ("calculator", None, "calculator", "[ui] window=Calculator"),
+        ]
+        previous_page = None
+        for name, key, query, marker in pages:
+            mark = len(buf)
+            if key:
+                monitor(f"sendkey {key}")
+            else:
+                monitor("sendkey ctrl-k")
+                time.sleep(0.4)
+                type_text(query)
+                monitor("sendkey ret")
+            check(f"kernel app opens: {name}", wait_for_new(mark, marker), marker)
+            refresh_viewport()
+            time.sleep(1.0)
+            full = shot(f"app-{name}.ppm")
+            page = crop_ppm(full, VIEWPORT)
+            save_png(args.app_screenshots, name, full)
+            save_png(args.app_screenshots, name + "-page", page)
+            paper, body, luma = page_metrics(page)
+            check(
+                f"kernel page is cream: {name}",
+                paper >= 0.5,
+                f"paper={paper:.3f} body={body:.3f}",
+                evidence=True,
+            )
+            check(f"kernel page is bright: {name}", luma > 180, f"luma={luma:.1f}", evidence=True)
+            if previous_page is not None:
+                check(f"kernel page differs: {name}", page != previous_page)
+            previous_page = page
 
     out = cmd("poweroff", wait="powering off", timeout=5)
     try:

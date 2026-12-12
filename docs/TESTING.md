@@ -19,7 +19,7 @@ The checks are layered so shared algorithms, the real WebAssembly ABI, and the b
 | `make image` | Builds the GRUB BIOS ISO with `grub-mkrescue -d`, falls back to `grub-mkimage` + `xorriso` when needed, checks the Multiboot image when `grub-file` is present, and rejects an ISO without a full-line El Torito boot record | Kernel tools, GRUB tools, and `xorriso` |
 | `./os/scripts/build-iso.sh --check-iso PATH` | Validates an existing ISO and exits non-zero for a missing or data-only image | `xorriso` |
 | `./os/scripts/test-iso-guard.sh` | Creates a data-only ISO and asserts that `--check-iso` rejects it | `xorriso` |
-| `make qemu-test` | Direct Multiboot boot, COM1 shell, scheduler progress, VFS operations, keyboard IRQ, window manager, launcher, themes, and framebuffer output | Kernel image, QEMU |
+| `make qemu-test` | Direct Multiboot boot, COM1 shell, scheduler progress, VFS operations, keyboard IRQ, window manager, launcher, themes, and framebuffer output (48 checks; `--app-screenshots DIR` adds 19 kernel page-capture checks) | Kernel image, QEMU |
 | `make qemu-iso` | The same 48 smoke checks, booting the generated GRUB ISO | ISO, QEMU |
 
 ## One-command gate
@@ -61,7 +61,7 @@ does not measure code coverage.
 - **Core tests** cover URL resolution, HTTP parsing, malformed/hostile HTML and CSS, style/layout behavior, framebuffer clipping and color conversion, desktop viewport/composition, keyboard decoding (shift, caps lock, releases, arrows, function keys, Ctrl/Alt/Tab), the window manager (open/focus/close/minimize/maximize/move/resize/clamp/cycle), app identity round-trips (digit, F-key, scancode, title, address, and dock label agree for every app), launcher ranking (including `files` above Terminal), themes (accent, wallpaper, motion, `set`), terminal scrollback/input bounds/history recall/line kill/marker translation/HTML escaping, VFS operations/snapshots, shell completion/`tree`/`stat`/`storage`/`bookmark`/`theme`, and scheduler accounting.
 - **Wasmtime smoke tests** call exported version, shell, VFS, URL, HTTP, browser-layout, pixel-render, link-hit-test, and history functions. They also drive the desktop ABI exactly as the browser host does: initialize a session, copy a full RGBA frame, tap an app icon, type into the focused terminal, run the shell, change the theme, drop focus on the wallpaper, resize to 400 px and 1400 px, and restore a VFS snapshot into the editor buffer. They inspect results from the compiled module rather than a mock or a hand-written WAT substitute. `make preview` runs the same suite against the committed `docs/preview/aurora.wasm`, so a stale preview module fails.
 - **Preview browser test** (`os/tests/preview_browser.py`) executes the real `host.js` in Chromium against a local static server. It waits for the boot readiness flag, presses `Enter`, checks the desktop and the launcher shortcut before any click, opens the Terminal from its icon, runs shell commands, clicks the wallpaper, reloads, uses a real touch tap and a CDP title drag at 400 px, and rejects any request outside the test origin. It also has the screenshot mode described below. CI installs Chromium and runs `make preview-browser`; `make verify` stays browser-free.
-- **QEMU tests** read the real serial console, issue shell commands, verify timer ticks and both worker counters advance, exercise the in-memory VFS, inject keyboard events, and compare framebuffer screendumps (the crop comes from the kernel's boot geometry, and the animated backdrop is excluded, so a time-only change cannot fake an app switch). They focus the terminal, type `calc 42` one key at a time, assert the serial log and UI counter, confirm the terminal pixels change, and type `open x` to verify marker translation. The window-manager block opens every app, checks `windows`/`focusapp`, cycles with `Alt+Tab`, opens and filters the launcher (`Ctrl+K`, `files`, `Enter`), cycles the theme (`Ctrl+T`), minimizes (`Ctrl+M`), and closes (`Ctrl+W`). Shell checks cover `tree /etc`, `stat /etc/hostname`, `theme`, `bookmark`, and `bookmarks`. Three typed `help` runs overflow the 64-line scrollback; the test asserts auto-follow, `Page Up` pause, `Home`, and `End` resume. The same flow boots either the direct ELF or the GRUB ISO. `--session-dir` writes the ordered PNG evidence; `--evidence-dir` writes the terminal scroll frames.
+- **QEMU tests** read the real serial console, issue shell commands, verify timer ticks and both worker counters advance, exercise the in-memory VFS, inject keyboard events, and compare framebuffer screendumps (the crop comes from the kernel's boot geometry, and the animated backdrop is excluded, so a time-only change cannot fake an app switch). They focus the terminal, type `calc 42` one key at a time, assert the serial log and UI counter, confirm the terminal pixels change, and type `open x` to verify marker translation. The window-manager block opens every app, checks `windows`/`focusapp`, cycles with `Alt+Tab`, opens and filters the launcher (`Ctrl+K`, `files`, `Enter`), cycles the theme (`Ctrl+T`), minimizes (`Ctrl+M`), and closes (`Ctrl+W`). Shell checks cover `tree /etc`, `stat /etc/hostname`, `theme`, `bookmark`, and `bookmarks`. Three typed `help` runs overflow the 64-line scrollback; the test asserts auto-follow, `Page Up` pause, `Home`, and `End` resume. The same flow boots either the direct ELF or the GRUB ISO. `--session-dir` writes the ordered PNG evidence; `--evidence-dir` writes the terminal scroll frames. `--app-screenshots DIR` opens Overview, Browser, Editor, Settings, and Calculator through F1/F2 and the launcher, writes a full-screen and kernel-logged viewport PNG for each, and gates each crop on cream-paper coverage, brightness, and page-to-page change.
 - **Repository checks** parse every project TOML and YAML file, reject duplicate YAML keys and invalid workflow structure, require pinned action versions, syntax-check bash and Python files, check local Markdown links/newlines, require core docs, fail if JavaScript/TypeScript source files or a root Node package appear outside the one preview host, and verify that `docs/preview/index.html` loads exactly one local `host.js`, that `ASSET_VERSION` matches the script version, that the module URL is versioned, and that no remote asset is loaded.
 
 ## Local baseline
@@ -73,6 +73,12 @@ ISO, and forced fallback ISO paths. The primary ISO was built with
 `GRUB path: grub-mkimage+xorriso`. The same run rejected a data-only ISO and
 restored the primary image. Exact commands, sizes, and GitHub run ids are in
 [the CI record](CI.md).
+
+The kernel page-surface follow-up adds two core tests and an optional QEMU
+capture stage: `cargo test -p aurora` reports 134 unit and 19 integration
+tests, the default QEMU suite stays at 48 checks, and
+`qemu-test.py --app-screenshots DIR` reports 67. The clean kernel run on
+12 December 2026 exited 0 with all 67 checks.
 
 ## QEMU screen-session evidence
 
@@ -127,7 +133,7 @@ Local checks on 12 December 2026 for this revision:
 
 | Check | Result |
 | --- | --- |
-| `cargo test --manifest-path os/Cargo.toml -p aurora` | 132 unit + 19 integration tests passed |
+| `cargo test --manifest-path os/Cargo.toml -p aurora` | 134 unit + 19 integration tests passed |
 | `cargo clippy` on host, `wasm32-unknown-unknown`, and `x86_64-unknown-none` | passed with `-D warnings` |
 | `os/tests/wasm_smoke.py` | 41 Wasmtime ABI checks passed |
 | `python3 scripts/check_repo.py` | passed: 12 Markdown, 5 TOML, 1 YAML, 6 shell, 6 Python, 1 JavaScript/TypeScript file |
@@ -215,6 +221,36 @@ one owner. Every text surface except the Terminal uses the proportional Inter
 atlas. The 8x8 raster face is reached only by `aurora://terminal` pages; a
 matrix test opens all ten app pages and asserts that only Terminal has a mono
 layout item.
+
+## Kernel app-page evidence
+
+This command boots the real kernel, opens the five shared pages, and writes
+two PNGs per app. The full frame is 1024x768 QEMU output; the page crop is
+779x454, taken from the kernel's logged `[ui] content=WxH+X+Y` rectangle.
+
+```sh
+python3 os/scripts/qemu-test.py --app-screenshots docs/images/kernel-pages
+```
+
+| Full screen | Page crop | Page | Cream paper | Brightness |
+| --- | --- | --- | --- | --- |
+| [`overview.png`](images/kernel-pages/overview.png) | [`overview-page.png`](images/kernel-pages/overview-page.png) | Overview | 0.938 | 235.3 |
+| [`browser.png`](images/kernel-pages/browser.png) | [`browser-page.png`](images/kernel-pages/browser-page.png) | Browser | 0.952 | 235.1 |
+| [`editor.png`](images/kernel-pages/editor.png) | [`editor-page.png`](images/kernel-pages/editor-page.png) | Editor | 0.988 | 244.4 |
+| [`settings.png`](images/kernel-pages/settings.png) | [`settings-page.png`](images/kernel-pages/settings-page.png) | Settings | 0.986 | 244.2 |
+| [`calculator.png`](images/kernel-pages/calculator.png) | [`calculator-page.png`](images/kernel-pages/calculator-page.png) | Calculator | 0.991 | 244.8 |
+
+Cream paper counts both documented page tones: body `#f6f7f4` and the
+hero/card/table tint `#eef0e8`. Overview and Browser are lower because their
+cards and tables cover more of the viewport; a dark page still fails the
+brightness gate. The same run checks that each page crop differs from the
+previous one, so a stale frame cannot pass. All five pages use
+`pages::PAGE_CSS`, and the page-set test in `pages.rs` asserts the cream
+background and no `MONO` layout item for Overview and the three app pages.
+
+The kernel Editor, Settings, and Calculator pages are intentionally short:
+the kernel defers those apps to the terminal. Their surface matches the
+shared document look; their content is not the browser desktop's full app.
 
 ## Terminal overflow evidence
 

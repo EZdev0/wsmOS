@@ -163,6 +163,27 @@ pub fn builtin(name: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::browser::Page;
+    use crate::layout::Item;
+    use crate::ui_text::{DISPLAY_KIND, HEAD_KIND, MONO};
+
+    /// The exact Editor, Settings, and Calculator bodies the kernel passes to
+    /// `pages::app`. Keep this table in step with `workspace_html` in
+    /// `os/crates/aurora-kernel/src/main.rs`.
+    const KERNEL_APP_PAGES: [(&str, &str); 3] = [
+        (
+            "Editor",
+            "The browser desktop runs the full editor. In the kernel, use the Terminal to read and write VFS files.",
+        ),
+        (
+            "Settings",
+            "T cycles the accent, Y the wallpaper, and M pauses motion. The browser desktop also shows clickable rows.",
+        ),
+        (
+            "Calculator",
+            "The kernel calculator is the shell command: calc (2+3)*4.",
+        ),
+    ];
 
     #[test]
     fn pages_exist() {
@@ -172,6 +193,69 @@ mod tests {
         assert!(builtin("about:terminal").is_some());
         assert!(builtin("about:files").is_some());
         assert!(builtin("about:nope").is_none());
+    }
+
+    #[test]
+    fn kernel_page_set_stays_cream_and_sans() {
+        let mut pages = alloc::vec![
+            (String::from("Overview"), home()),
+            (String::from("Render Lab"), features()),
+        ];
+        for (title, body) in KERNEL_APP_PAGES {
+            pages.push((String::from(title), app(title, title, body)));
+        }
+
+        for (title, html) in pages {
+            assert!(
+                html.contains("#f6f7f4"),
+                "{title}: page lost the shared cream token"
+            );
+            let url = format!("aurora://{}", title.to_ascii_lowercase());
+            let mut page = Page::new(&url, &html);
+            page.relayout(680);
+            assert_eq!(
+                page.background(),
+                0xf6f7f4,
+                "{title}: body background is not cream"
+            );
+
+            let mut texts = 0;
+            let mut sans_heading = false;
+            for item in page.layout().items.iter() {
+                if let Item::Text { text, font, .. } = item {
+                    texts += 1;
+                    assert_ne!(
+                        *font, MONO,
+                        "{title}: raster font reached the document text {text:?}"
+                    );
+                    sans_heading |= *font == HEAD_KIND || *font == DISPLAY_KIND;
+                }
+            }
+            assert!(texts > 0, "{title}: page laid out no text");
+            assert!(
+                sans_heading,
+                "{title}: heading is not a sans HEAD or DISPLAY face"
+            );
+        }
+    }
+
+    #[test]
+    fn terminal_url_keeps_the_raster_face() {
+        // The mono guard above must fail for the terminal, or it proves nothing.
+        let html = terminal();
+        assert!(html.contains("<pre>"), "terminal page lost its pre block");
+        let mut page = Page::new("aurora://terminal", &html);
+        page.relayout(680);
+        let mono = page
+            .layout()
+            .items
+            .iter()
+            .filter(|item| matches!(item, Item::Text { font, .. } if *font == MONO))
+            .count();
+        assert!(
+            mono > 0,
+            "terminal page did not use the 8x8 raster face, so the sans guard is vacuous"
+        );
     }
 
     #[test]

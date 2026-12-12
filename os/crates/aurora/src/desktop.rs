@@ -1047,7 +1047,7 @@ impl DesktopRenderer {
         );
 
         // Wide soft shadow: three low-alpha layers blend into one falloff.
-        // Focus raise grows the shadow over 140 ms instead of snapping it.
+        // Focus raise grows the shadow over 160 ms instead of snapping it.
         let raise = if focused {
             window.focus.min(100) as i32
         } else {

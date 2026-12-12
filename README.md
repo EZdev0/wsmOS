@@ -141,7 +141,7 @@ kernel and opens the Terminal in the browser preview.
 
 The Chromium suite covers the browser start page, the local site, styled page
 navigation, the error page, window and launcher motion, and reduced motion. It
-also reports frame times and writes 5-frame strips. See
+also reports frame cost and writes 5-frame strips. See
 [docs/TESTING.md](docs/TESTING.md) for the full matrix.
 
 ## Repository map

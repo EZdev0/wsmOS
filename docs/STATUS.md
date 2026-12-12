@@ -76,7 +76,7 @@ make qemu-iso        # GRUB ISO boot
 | Repository and documentation checks | Green |
 
 The Chromium test covers the browser start page, local site navigation, the
-error page, window and launcher motion, reduced motion, frame times, and
+error page, window and launcher motion, reduced motion, frame cost, and
 5-frame strips. The Wasmtime test covers the fetch request, CSS and image
 delivery, the settled page, and the error state. The QEMU test keeps the kernel
 paths green.

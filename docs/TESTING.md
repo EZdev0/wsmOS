@@ -12,7 +12,7 @@ The checks are layered so shared algorithms, the real WebAssembly ABI, and the b
 | `cargo test --manifest-path os/Cargo.toml -p aurora` | `no_std` core unit tests, window manager, launcher ranking, themes, terminal model, shell commands, and HTML/CSS/layout/raster integration tests | Rust stable |
 | `make clippy` | Shared core, WASM target, and kernel target with `-D warnings` | Rust targets installed |
 | `make wasm` | Compiles the Rust module and runs the C ABI smoke suite against the actual `.wasm` | Rust WASM target, Python Wasmtime |
-| `make preview` | Rebuilds the module, copies it to `docs/preview/aurora.wasm`, and runs the 38-check ABI suite against that committed copy | Rust WASM target, Python Wasmtime |
+| `make preview` | Rebuilds the module, copies it to `docs/preview/aurora.wasm`, and runs the 41-check ABI suite against that committed copy | Rust WASM target, Python Wasmtime |
 | `make preview-browser` | Starts a local server and drives `host.js` in Chromium: boot tap on a phone, first-load `Ctrl+K`, icon click, terminal typing, theme, wallpaper blur, reload, touch drag, and the no-third-party-request check (21 checks). CI runs it; `make verify` does not install a browser | Playwright and Chromium |
 | `make kernel` | Builds the freestanding kernel ELF image | Rust kernel target, `objcopy` |
 | `make tools` | Extracts GRUB, xorriso, and QEMU under the ignored `os/.tools/` prefix when the host has no root access; exits immediately when the host tools exist | Python 3.11+, network, `dpkg-deb` |
@@ -37,7 +37,7 @@ Real output from 12 December 2026 (exit status 0):
 
 ```text
 Repository checks passed: 12 Markdown files, 5 TOML files, 1 YAML workflow/config files, 6 shell scripts, 6 Python files, 1 JavaScript/TypeScript files.
-test result: ok. 128 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+test result: ok. 132 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
 test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
 41 Wasmtime smoke checks passed
 Built .../aurora-kernel.elf (409888 bytes)
@@ -66,7 +66,7 @@ does not measure code coverage.
 
 ## Local baseline
 
-On 12 December 2026 `make verify` produced 128 unit and 19 integration tests,
+On 12 December 2026 `make verify` produced 132 unit and 19 integration tests,
 41 Wasmtime ABI checks, and 48 QEMU checks for each of the direct ELF, primary
 ISO, and forced fallback ISO paths. The primary ISO was built with
 `GRUB path: grub-mkrescue`; the fallback reported
@@ -127,7 +127,7 @@ Local checks on 12 December 2026 for this revision:
 
 | Check | Result |
 | --- | --- |
-| `cargo test --manifest-path os/Cargo.toml -p aurora` | 128 unit + 19 integration tests passed |
+| `cargo test --manifest-path os/Cargo.toml -p aurora` | 132 unit + 19 integration tests passed |
 | `cargo clippy` on host, `wasm32-unknown-unknown`, and `x86_64-unknown-none` | passed with `-D warnings` |
 | `os/tests/wasm_smoke.py` | 41 Wasmtime ABI checks passed |
 | `python3 scripts/check_repo.py` | passed: 12 Markdown, 5 TOML, 1 YAML, 6 shell, 6 Python, 1 JavaScript/TypeScript file |
@@ -176,6 +176,45 @@ python3 os/tests/preview_browser.py --screenshots docs/images
 
 `make verify` does not install a browser; it proves the module ABI and the
 shared desktop input path.
+
+### Visual acceptance, 2026-12-12
+
+These are real Chromium captures of the WebAssembly shell, not compositor
+snapshots. Playwright set the CSS viewport and used `scale: "css"`, so the PNG
+files are exactly 1024x768 and 412x915.
+
+| 1024x768 | 412x915 | What it shows |
+| --- | --- | --- |
+| [`boot-1024.png`](images/ui-review/boot-1024.png) | [`boot-412.png`](images/ui-review/boot-412.png) | Sans display wordmark, grid, orbit, status row |
+| [`desktop-1024.png`](images/ui-review/desktop-1024.png) | [`desktop-412.png`](images/ui-review/desktop-412.png) | Icon tiles, dock, proportional watermark |
+| [`launcher-1024.png`](images/ui-review/launcher-1024.png) | [`launcher-412.png`](images/ui-review/launcher-412.png) | Search, card grid, footer |
+| [`launcher-hover-1024.png`](images/ui-review/launcher-hover-1024.png) | | Second card lifted under the pointer |
+| [`docs-1024.png`](images/ui-review/docs-1024.png) | [`docs-412.png`](images/ui-review/docs-412.png) | Cream document window with sans type |
+| [`docs-detail-1024.png`](images/ui-review/docs-detail-1024.png) | | Detail page (`What was merged`) |
+| [`terminal-1024.png`](images/ui-review/terminal-1024.png) | [`terminal-412.png`](images/ui-review/terminal-412.png) | Terminal-only 8x8 text, word-safe wrapping |
+| [`browser-1024.png`](images/ui-review/browser-1024.png) | [`browser-412.png`](images/ui-review/browser-412.png) | Built-in Browser page on the cream surface |
+| [`editor-1024.png`](images/ui-review/editor-1024.png) | [`editor-412.png`](images/ui-review/editor-412.png) | Editor with sans prose and cream document |
+| [`settings-1024.png`](images/ui-review/settings-1024.png) | [`settings-412.png`](images/ui-review/settings-412.png) | Settings links in the readable lime step |
+| [`calculator-1024.png`](images/ui-review/calculator-1024.png) | [`calculator-412.png`](images/ui-review/calculator-412.png) | Calculator text surface |
+| [`render-lab-1024.png`](images/ui-review/render-lab-1024.png) | | Render Lab on the same shared page CSS |
+
+Token comparison against the reference:
+
+| Token | Target | In this shell |
+| --- | --- | --- |
+| Base | `#1b241e` | Window glass tint, document ink, boot background family |
+| Accent | `#c9f57a` | Boot CTA, boot dots, dock glyphs, launcher category labels, `AXIOM / 1.0` |
+| Cream content | `#f6f7f4` | Document and app page fill, window body |
+| Radii | 16-24 px | Cards 16, windows 18, launcher 22, boot CTA 23 |
+
+Document link text uses a readable lime step (`#5f841f`) on the cream page;
+pure `#c9f57a` remains the fill and label accent. The built-in Browser/Render
+Lab pages, every web-shell app page, and the kernel app pages load their style
+from the same `pages::PAGE_CSS` constant, so a navy page cannot return through
+one owner. Every text surface except the Terminal uses the proportional Inter
+atlas. The 8x8 raster face is reached only by `aurora://terminal` pages; a
+matrix test opens all ten app pages and asserts that only Terminal has a mono
+layout item.
 
 ## Terminal overflow evidence
 

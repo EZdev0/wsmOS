@@ -6,6 +6,7 @@
 
 use crate::html::{Document, NodeId, NodeKind};
 use crate::style::{Align, ComputedStyle, Display, Length};
+use crate::ui_text::{self, DISPLAY_KIND, DOC_KIND, DOC_SMALL_KIND, HEAD_KIND, MONO};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -25,6 +26,8 @@ pub enum Item {
         text: String,
         color: u32,
         scale: i32,
+        /// `MONO` for the terminal, otherwise a UI face selector.
+        font: u8,
         bold: bool,
         italic: bool,
     },
@@ -52,6 +55,7 @@ pub struct Layout {
 struct Ts {
     color: u32,
     scale: i32,
+    font: u8,
     bold: bool,
     italic: bool,
     underline: bool,
@@ -59,16 +63,61 @@ struct Ts {
     lh: i32,
 }
 
-fn ts_of(st: &ComputedStyle) -> Ts {
+impl Ts {
+    fn text_width(&self, text: &str) -> i32 {
+        if self.font == MONO {
+            text.chars().count() as i32 * 8 * self.scale
+        } else {
+            ui_text::width(ui_text::face_for(self.font), text)
+        }
+    }
+
+    fn char_width(&self, c: char) -> i32 {
+        if self.font == MONO {
+            8 * self.scale
+        } else {
+            ui_text::kind_advance(self.font, c)
+        }
+    }
+
+    fn text_height(&self) -> i32 {
+        if self.font == MONO {
+            8 * self.scale
+        } else {
+            ui_text::kind_height(self.font)
+        }
+    }
+}
+
+fn ui_font_for(size: i32) -> u8 {
+    if size >= 32 {
+        DISPLAY_KIND
+    } else if size >= 19 {
+        HEAD_KIND
+    } else if size >= 13 {
+        DOC_KIND
+    } else {
+        DOC_SMALL_KIND
+    }
+}
+
+fn ts_of(st: &ComputedStyle, ui: bool) -> Ts {
     let scale = ((st.font_size + 4) / 8).max(1);
+    let font = if ui { ui_font_for(st.font_size) } else { MONO };
+    let text_height = if font == MONO {
+        8 * scale
+    } else {
+        ui_text::kind_height(font)
+    };
     Ts {
         color: st.color,
         scale,
+        font,
         bold: st.bold,
         italic: st.italic,
         underline: st.underline,
         strike: st.strike,
-        lh: (st.font_size * st.lh_pct / 100).max(8 * scale + 2),
+        lh: (st.font_size * st.lh_pct / 100).max(text_height + 4),
     }
 }
 
@@ -130,12 +179,25 @@ struct Ctx<'a> {
     cy: i32,
     pending: i32,
     href: Option<usize>,
+    /// Use the proportional UI faces for text. The Terminal sets this false.
+    ui_font: bool,
     /// Column widths of the tables currently being laid out (innermost last).
     tables: Vec<Vec<i32>>,
 }
 
 /// Lay out the whole document for the given viewport width.
 pub fn layout_document(doc: &Document, styles: &[ComputedStyle], viewport_w: i32) -> Layout {
+    layout_document_with_font(doc, styles, viewport_w, true)
+}
+
+/// Lay out with an explicit face family. `ui_font = false` keeps the 8x8
+/// raster font for the Terminal.
+pub fn layout_document_with_font(
+    doc: &Document,
+    styles: &[ComputedStyle],
+    viewport_w: i32,
+    ui_font: bool,
+) -> Layout {
     let mut cx = Ctx {
         doc,
         styles,
@@ -143,6 +205,7 @@ pub fn layout_document(doc: &Document, styles: &[ComputedStyle], viewport_w: i32
         cy: 0,
         pending: 0,
         href: None,
+        ui_font,
         tables: Vec::new(),
     };
     cx.layout_children(0, 0, viewport_w.max(16));
@@ -190,6 +253,38 @@ fn parse_px(s: Option<&str>) -> Option<i32> {
     let s = s?.trim().trim_end_matches("px");
     let digits: String = s.chars().take_while(|c| c.is_ascii_digit()).collect();
     digits.parse::<i32>().ok().filter(|&v| v > 0)
+}
+
+/// Cut `text` to `max_width`, with a three-dot ellipsis when it does not fit.
+fn is_orphan_punctuation(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .chars()
+            .all(|c| matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '}'))
+}
+
+fn clip_to_width(font: u8, text: &str, max_width: i32) -> String {
+    if font == MONO {
+        let max = (max_width / 7).max(0) as usize;
+        return text.chars().take(max).collect();
+    }
+    let face = ui_text::face_for(font);
+    if ui_text::width(face, text) <= max_width {
+        return text.to_string();
+    }
+    let ellipsis = "...";
+    let mut out = String::new();
+    let mut used = ui_text::width(face, ellipsis);
+    for c in text.chars() {
+        let advance = ui_text::advance(face, c);
+        if used + advance > max_width {
+            break;
+        }
+        out.push(c);
+        used += advance;
+    }
+    out.push_str(ellipsis);
+    out
 }
 
 impl<'a> Ctx<'a> {
@@ -254,7 +349,7 @@ impl<'a> Ctx<'a> {
                 if st.display == Display::None || st.hidden {
                     return;
                 }
-                let ts = ts_of(&st);
+                let ts = ts_of(&st, self.ui_font);
                 let tag = tag.as_str();
                 if tag == "br" {
                     run.push(Atom::Break { ts });
@@ -390,7 +485,7 @@ impl<'a> Ctx<'a> {
     }
 
     fn text_atoms(&mut self, text: &str, st: &ComputedStyle, run: &mut Vec<Atom>) {
-        let ts = ts_of(st);
+        let ts = ts_of(st, self.ui_font);
         let href = self.href;
         if st.pre {
             let text = text.strip_suffix('\n').unwrap_or(text);
@@ -413,11 +508,36 @@ impl<'a> Ctx<'a> {
                         exp.push(ch);
                     }
                 }
-                run.push(Atom::Word {
-                    text: exp,
-                    ts,
-                    href,
-                });
+                // Preformatted lines still wrap on words; only a word wider
+                // than the line is split, never a whole sentence.
+                let mut first = true;
+                for token in exp.split(' ') {
+                    if token.is_empty() {
+                        run.push(Atom::Space { ts, href });
+                        first = false;
+                        continue;
+                    }
+                    if is_orphan_punctuation(token)
+                        && matches!(run.last(), Some(Atom::Space { .. }))
+                    {
+                        run.pop();
+                    }
+                    if is_orphan_punctuation(token) {
+                        if let Some(Atom::Word { text, .. }) = run.last_mut() {
+                            text.push_str(token);
+                            continue;
+                        }
+                    }
+                    if !first {
+                        run.push(Atom::Space { ts, href });
+                    }
+                    run.push(Atom::Word {
+                        text: token.to_string(),
+                        ts,
+                        href,
+                    });
+                    first = false;
+                }
             }
             return;
         }
@@ -439,11 +559,24 @@ impl<'a> Ctx<'a> {
             }
         }
         if !word.is_empty() {
-            run.push(Atom::Word {
-                text: word,
-                ts,
-                href,
-            });
+            // A punctuation-only token must not be pushed onto a new line by
+            // itself. Glue it to the previous word and drop the space.
+            if is_orphan_punctuation(&word) {
+                if matches!(run.last(), Some(Atom::Space { .. })) {
+                    run.pop();
+                }
+                if let Some(Atom::Word { text, .. }) = run.last_mut() {
+                    text.push_str(&word);
+                    word.clear();
+                }
+            }
+            if !word.is_empty() {
+                run.push(Atom::Word {
+                    text: word,
+                    ts,
+                    href,
+                });
+            }
         }
     }
 
@@ -465,7 +598,7 @@ impl<'a> Ctx<'a> {
                     if line.is_empty() {
                         continue;
                     }
-                    let sw = 8 * ts.scale;
+                    let sw = ts.text_width(" ");
                     if lx + sw > w {
                         self.end_line(&mut line, &mut lx, x, w, align, None);
                         continue;
@@ -485,9 +618,7 @@ impl<'a> Ctx<'a> {
                     self.end_line(&mut line, &mut lx, x, w, align, Some(ts.lh));
                 }
                 Atom::Word { text, ts, href } => {
-                    let cw = 8 * ts.scale;
-                    let chars: Vec<char> = text.chars().collect();
-                    let total = chars.len() as i32 * cw;
+                    let total = ts.text_width(&text);
                     if lx + total <= w {
                         line.push(Frag {
                             x: lx,
@@ -515,23 +646,52 @@ impl<'a> Ctx<'a> {
                             });
                             lx = total;
                         } else {
-                            let per = (w / cw).max(1) as usize;
-                            for chunk in chars.chunks(per) {
-                                let s: String = chunk.iter().collect();
-                                let cwid = chunk.len() as i32 * cw;
-                                if !line.is_empty() && lx + cwid > w {
-                                    self.end_line(&mut line, &mut lx, x, w, align, None);
+                            // Only a word wider than the whole line is broken,
+                            // and then between characters. A trailing chunk
+                            // that is only punctuation is glued to the previous
+                            // chunk so a lone "." never occupies its own line.
+                            let mut chunks: Vec<String> = Vec::new();
+                            let mut chunk = String::new();
+                            let mut cwid = 0;
+                            for c in text.chars() {
+                                let aw = ts.char_width(c);
+                                if !chunk.is_empty() && cwid + aw > w {
+                                    chunks.push(core::mem::take(&mut chunk));
+                                    cwid = 0;
                                 }
+                                chunk.push(c);
+                                cwid += aw;
+                            }
+                            if !chunk.is_empty() {
+                                chunks.push(chunk);
+                            }
+                            if chunks.len() > 1
+                                && chunks
+                                    .last()
+                                    .map(|last| is_orphan_punctuation(last))
+                                    .unwrap_or(false)
+                            {
+                                let last = chunks.pop().unwrap_or_default();
+                                if let Some(previous) = chunks.last_mut() {
+                                    previous.push_str(&last);
+                                }
+                            }
+                            let count = chunks.len();
+                            for (index, chunk) in chunks.into_iter().enumerate() {
+                                let cwid = ts.text_width(&chunk);
                                 line.push(Frag {
                                     x: lx,
                                     w: cwid,
                                     h: 0,
                                     lh: ts.lh,
-                                    kind: FragKind::Text(s),
+                                    kind: FragKind::Text(chunk),
                                     ts,
                                     href,
                                 });
                                 lx += cwid;
+                                if index + 1 < count {
+                                    self.end_line(&mut line, &mut lx, x, w, align, None);
+                                }
                             }
                         }
                     }
@@ -608,22 +768,25 @@ impl<'a> Ctx<'a> {
                     href: h,
                 });
             }
-            let scale = f.ts.scale;
-            let gy = ybox + (fh - 8 * scale) / 2;
+            let th = f.ts.text_height();
+            let gy = ybox + (fh - th) / 2;
+            let baseline = if f.ts.font == MONO { gy } else { gy + th };
+            let item_y = if f.ts.font == MONO { gy } else { baseline };
             match f.kind {
                 FragKind::Text(t) => {
                     self.out.items.push(Item::Text {
                         x: fx,
-                        y: gy,
+                        y: item_y,
                         text: t,
                         color: f.ts.color,
-                        scale,
+                        scale: f.ts.scale,
+                        font: f.ts.font,
                         bold: f.ts.bold,
                         italic: f.ts.italic,
                     });
-                    self.decorations(fx, gy, f.w, &f.ts);
+                    self.decorations(fx, baseline, f.w, th, &f.ts);
                 }
-                FragKind::Space => self.decorations(fx, gy, f.w, &f.ts),
+                FragKind::Space => self.decorations(fx, baseline, f.w, th, &f.ts),
                 FragKind::Box(k) => self.draw_box(fx, top + lh - f.h, f.w, f.h, k, &f.ts),
             }
         }
@@ -631,12 +794,12 @@ impl<'a> Ctx<'a> {
         *lx = 0;
     }
 
-    fn decorations(&mut self, x: i32, gy: i32, w: i32, ts: &Ts) {
-        let th = (ts.scale / 2).max(1);
+    fn decorations(&mut self, x: i32, baseline: i32, w: i32, height: i32, ts: &Ts) {
+        let th = (height / 14).max(1);
         if ts.underline {
             self.out.items.push(Item::Rect {
                 x,
-                y: gy + 7 * ts.scale,
+                y: baseline + 3,
                 w,
                 h: th,
                 color: ts.color,
@@ -645,7 +808,7 @@ impl<'a> Ctx<'a> {
         if ts.strike {
             self.out.items.push(Item::Rect {
                 x,
-                y: gy + 4 * ts.scale - th / 2,
+                y: baseline - height / 2,
                 w,
                 h: th,
                 color: ts.color,
@@ -674,16 +837,16 @@ impl<'a> Ctx<'a> {
         match kind {
             BoxKind::Image(alt) => {
                 self.frame(x, y, w, h, 0xEEEEEE, 0x999999);
-                let max_chars = ((w - 4) / 8).max(0) as usize;
-                if h >= 12 && max_chars > 0 {
-                    let t: String = alt.chars().take(max_chars).collect();
+                if h >= 12 {
+                    let t = clip_to_width(DOC_SMALL_KIND, &alt, (w - 8).max(0));
                     if !t.is_empty() {
                         self.out.items.push(Item::Text {
-                            x: x + 2,
-                            y: y + 2,
+                            x: x + 4,
+                            y: y + 14,
                             text: t,
                             color: 0x555555,
                             scale: 1,
+                            font: DOC_SMALL_KIND,
                             bold: false,
                             italic: false,
                         });
@@ -692,26 +855,34 @@ impl<'a> Ctx<'a> {
             }
             BoxKind::Button(label) => {
                 self.frame(x, y, w, h, 0xE0E0E0, 0x707070);
+                let th = ts.text_height();
                 self.out.items.push(Item::Text {
                     x: x + 8,
-                    y: y + 5,
+                    y: y + (h + th) / 2 - 2,
                     text: label,
                     color: ts.color,
                     scale: ts.scale,
+                    font: ts.font,
                     bold: false,
                     italic: false,
                 });
             }
             BoxKind::Input(label) => {
                 self.frame(x, y, w, h, 0xFFFFFF, 0x767676);
-                let max_chars = ((w - 8) / (8 * ts.scale)).max(0) as usize;
-                let t: String = label.chars().take(max_chars).collect();
+                let t = clip_to_width(ts.font, &label, (w - 8).max(0));
+                let th = ts.text_height();
+                let base = if ts.font == MONO {
+                    y + (h - th) / 2
+                } else {
+                    y + (h + th) / 2 - 2
+                };
                 self.out.items.push(Item::Text {
                     x: x + 4,
-                    y: y + 5,
+                    y: base,
                     text: t,
                     color: 0x555555,
                     scale: ts.scale,
+                    font: ts.font,
                     bold: false,
                     italic: false,
                 });
@@ -721,17 +892,24 @@ impl<'a> Ctx<'a> {
     }
 
     fn draw_marker(&mut self, content_x: i32, top: i32, st: &ComputedStyle, m: Marker) {
-        let ts = ts_of(st);
+        let ts = ts_of(st, self.ui_font);
         let lh = ts.lh;
         if m.ordered {
             let label = format!("{}.", m.n);
-            let wpx = label.chars().count() as i32 * 8 * ts.scale;
+            let wpx = ts.text_width(&label);
+            let th = ts.text_height();
+            let y = if ts.font == MONO {
+                top + (lh - th) / 2
+            } else {
+                top + (lh + th) / 2 - 2
+            };
             self.out.items.push(Item::Text {
                 x: content_x - wpx - 4,
-                y: top + (lh - 8 * ts.scale) / 2,
+                y,
                 text: label,
                 color: ts.color,
                 scale: ts.scale,
+                font: ts.font,
                 bold: false,
                 italic: false,
             });
@@ -949,21 +1127,20 @@ impl<'a> Ctx<'a> {
     fn text_extent(&self, id: NodeId, total: &mut i32, longest: &mut i32) {
         match &self.doc.nodes[id].kind {
             NodeKind::Text(t) => {
-                let cw = 8 * ts_of(&self.styles[id]).scale;
-                let mut n = 0;
+                let ts = ts_of(&self.styles[id], self.ui_font);
+                let space = ts.text_width(" ");
                 let mut words = 0;
                 for word in t.split_whitespace() {
-                    let l = word.chars().count() as i32;
-                    n += l;
+                    *total += ts.text_width(word);
+                    *longest = (*longest).max(ts.text_width(word));
                     words += 1;
-                    *longest = (*longest).max(l * cw);
                 }
-                if words > 0 {
-                    n += words - 1;
-                    n += t.starts_with(char::is_whitespace) as i32
-                        + t.ends_with(char::is_whitespace) as i32;
+                if words > 1 {
+                    *total += (words - 1) * space;
                 }
-                *total += n * cw;
+                *total += (t.starts_with(char::is_whitespace) as i32
+                    + t.ends_with(char::is_whitespace) as i32)
+                    * space;
             }
             NodeKind::Element { tag, .. } => {
                 if self.styles[id].display == Display::None {

@@ -13,15 +13,13 @@ use crate::apps;
 use crate::browser::Page;
 use crate::raster::Framebuffer;
 use crate::theme::{Theme, Wallpaper};
-use crate::ui_text::{self, body, small, title};
+use crate::ui_text::{self, body, head, small, title};
 use alloc::format;
-use alloc::string::ToString;
+use alloc::string::{String, ToString};
 
 const COLOR_INK: u32 = 0x232a24;
 const COLOR_INK_SOFT: u32 = 0x5e685e;
-const COLOR_CREAM: u32 = 0xf2f4ee;
-const COLOR_CREAM_BAR: u32 = 0xe5e8df;
-const COLOR_CREAM_LINE: u32 = 0xcdd3c8;
+const COLOR_CREAM: u32 = 0xf6f7f4;
 const COLOR_TEXT: u32 = 0xeef2e9;
 const COLOR_MUTED: u32 = 0x9aa79c;
 const COLOR_DIM: u32 = 0x6d7d71;
@@ -209,6 +207,7 @@ pub struct DesktopStatus {
     pub allocator_total_kib: u64,
     pub animation_frame: u64,
     pub vfs_entries: usize,
+    pub process_count: usize,
 }
 
 /// Which surface the session shows. The boot screen slides up into the
@@ -229,6 +228,8 @@ pub struct Shell {
     pub launcher_enter: u8,
     /// Hovered dock slot, if any.
     pub hover: Option<usize>,
+    /// Hovered launcher card, if any.
+    pub menu_hover: Option<usize>,
     /// True when every subsystem is constructed. Set by the session, read by
     /// both input handling and the boot button so they cannot disagree.
     pub ready: bool,
@@ -243,6 +244,7 @@ impl Shell {
             enter: 0,
             launcher_enter: 0,
             hover: None,
+            menu_hover: None,
             ready: true,
             time_ms: 0,
         }
@@ -254,6 +256,7 @@ impl Shell {
             enter: 100,
             launcher_enter: 100,
             hover: None,
+            menu_hover: None,
             ready: true,
             time_ms: 0,
         }
@@ -292,7 +295,7 @@ pub struct DesktopRenderer;
 impl DesktopRenderer {
     pub const TOPBAR_HEIGHT: i32 = 46;
     pub const WINDOW_TOP: i32 = 58;
-    pub const TITLE_HEIGHT: i32 = 40;
+    pub const TITLE_HEIGHT: i32 = 38;
     pub const DOCK_HEIGHT: i32 = 66;
     pub const DOCK_BOTTOM: i32 = 16;
 
@@ -350,23 +353,23 @@ impl DesktopRenderer {
 
     /// Window control hit areas. They are larger than the painted dots.
     pub fn close_rect(rect: Rect) -> Rect {
-        Rect::new(rect.x + 10, rect.y + 9, 22, 22)
+        Rect::new(rect.right() - 61, rect.y + 9, 18, 20)
     }
 
     pub fn minimize_rect(rect: Rect) -> Rect {
-        Rect::new(rect.x + 30, rect.y + 9, 22, 22)
+        Rect::new(rect.right() - 43, rect.y + 9, 18, 20)
     }
 
     pub fn maximize_rect(rect: Rect) -> Rect {
-        Rect::new(rect.x + 50, rect.y + 9, 22, 22)
+        Rect::new(rect.right() - 25, rect.y + 9, 18, 20)
     }
 
     pub fn title_rect(rect: Rect) -> Rect {
         Rect::new(
             rect.x + 4,
-            rect.y + 4,
+            rect.y + 2,
             (rect.width - 8).max(1),
-            Self::TITLE_HEIGHT,
+            Self::TITLE_HEIGHT - 2,
         )
     }
 
@@ -403,10 +406,34 @@ impl DesktopRenderer {
     }
 
     /// Launcher panel and rows; painting and pointer clicks share them.
+    pub fn launcher_columns(width: i32) -> usize {
+        if width < 620 {
+            1
+        } else {
+            2
+        }
+    }
+
+    pub fn launcher_card_height(width: i32) -> i32 {
+        if Self::launcher_columns(width) == 1 {
+            64
+        } else {
+            76
+        }
+    }
+
     pub fn launcher_rect(width: i32, height: i32, results: usize) -> Rect {
-        let panel_width = 620.min((width - 24).max(220));
-        let rows = results.max(1) as i32;
-        let panel_height = (86 + rows * 36 + 38).min((height - 28).max(140));
+        let columns = Self::launcher_columns(width) as i32;
+        let rows = ((results.max(1) as i32) + columns - 1) / columns;
+        let panel_width = if columns == 1 {
+            (width - 20).clamp(240, 560)
+        } else {
+            (width - 24).clamp(560, 860)
+        };
+        let card = Self::launcher_card_height(width);
+        let gap = 8;
+        let needed = 90 + rows * (card + gap) + 40;
+        let panel_height = needed.min((height - 28).max(140));
         Rect::new(
             (width - panel_width) / 2,
             (height - panel_height) / 2,
@@ -415,15 +442,27 @@ impl DesktopRenderer {
         )
     }
 
+    /// Card hit area. Painting and pointer hit-testing both call this.
     pub fn launcher_row_rect(index: usize, width: i32, height: i32, results: usize) -> Rect {
         let panel = Self::launcher_rect(width, height, results);
-        let rows = results.max(1) as i32;
-        let row_y = panel.y + 80 + index as i32 * 36;
-        let visible = row_y + 34 <= panel.y + panel.height - 32;
-        if index as i32 >= rows || !visible {
-            return Rect::new(panel.x + 12, panel.y + 80, panel.width - 24, 0);
+        let columns = Self::launcher_columns(width);
+        let card = Self::launcher_card_height(width);
+        let gap = 8;
+        let padding = 18;
+        let card_width = (panel.width - padding * 2 - gap * (columns as i32 - 1)) / columns as i32;
+        let column = index % columns;
+        let row = index / columns;
+        let row_y = panel.y + 90 + row as i32 * (card + gap);
+        let visible = row_y + card <= panel.y + panel.height - 40;
+        if index >= results || !visible {
+            return Rect::new(panel.x + padding, panel.y + 90, card_width, 0);
         }
-        Rect::new(panel.x + 12, row_y, panel.width - 24, 34)
+        Rect::new(
+            panel.x + padding + column as i32 * (card_width + gap),
+            row_y,
+            card_width,
+            card,
+        )
     }
 
     /// The opening animation shrinks a window around its centre and lifts it
@@ -550,19 +589,19 @@ impl DesktopRenderer {
         }
 
         if target.width > 760 {
-            let scale = 13;
-            let text_height = 8 * scale;
-            let x = 30;
-            let y = target.height - text_height - 26;
-            draw_wordmark(
+            // A proportional sans wordmark: the raster face stays inside the
+            // Terminal only.
+            ui_text::draw(
                 target,
-                x,
-                y,
-                scale,
+                ui_text::display(),
+                30,
+                target.height - 42,
+                "AURORA",
+                0xdfe9d8,
                 if theme.wallpaper == Wallpaper::Noir {
-                    4
+                    6
                 } else {
-                    7
+                    9
                 },
             );
         }
@@ -845,28 +884,33 @@ impl DesktopRenderer {
         if rect.width < 10 || rect.height < 10 {
             return;
         }
-        let radius = 14;
-
-        fill_round(
-            target,
-            rect.x,
-            rect.y + 12,
-            rect.width,
-            rect.height,
-            radius + 2,
-            0x000000,
-            70,
-        );
-        fill_round(
-            target,
-            rect.x,
-            rect.y + 4,
-            rect.width,
-            rect.height,
+        let radius = 18;
+        let bar = Self::TITLE_HEIGHT;
+        // The glass samples what is actually behind the frame, before the
+        // window body covers it. That keeps lower windows in the blur.
+        let blurred = target.blurred_rect(rect.x, rect.y, rect.width, bar, 4);
+        // Keep the desktop that shows through the rounded bottom corners.
+        let corner_left = target.copy_rect(rect.x, rect.bottom() - radius, radius, radius);
+        let corner_right = target.copy_rect(
+            rect.right() - radius,
+            rect.bottom() - radius,
             radius,
-            0x000000,
-            36,
+            radius,
         );
+
+        // Wide soft shadow: three low-alpha layers blend into one falloff.
+        for (offset, alpha, grow) in [(18, 22, 4), (10, 38, 2), (3, 62, 0)] {
+            fill_round(
+                target,
+                rect.x - grow,
+                rect.y + offset,
+                rect.width + grow * 2,
+                rect.height + grow,
+                radius + grow,
+                0x000000,
+                alpha,
+            );
+        }
         fill_round(
             target,
             rect.x,
@@ -878,73 +922,67 @@ impl DesktopRenderer {
             255,
         );
 
-        // Title bar: cream glass with three traffic lights on the left.
+        // Build the frosted title bar from the blurred backdrop and a dark
+        // green glass tint. Every corner keeps the 18 px radius.
+        Self::blit_glass(target, &blurred, rect, bar, radius);
         fill_round(
+            target, rect.x, rect.y, rect.width, bar, radius, 0x1b241e, 190,
+        );
+        target.blend_rect(rect.x, rect.y + bar - 1, rect.width, 1, 0xffffff, 18);
+
+        // App icon, name, and category on the left.
+        let icon_size = 13;
+        paint_app_glyph(
             target,
-            rect.x,
-            rect.y,
-            rect.width,
-            Self::TITLE_HEIGHT,
-            radius,
-            COLOR_CREAM_BAR,
-            255,
+            window.app,
+            rect.x + 18,
+            rect.y + 19,
+            icon_size,
+            accent,
         );
-        target.fill_rect(
-            rect.x,
-            rect.y + Self::TITLE_HEIGHT - 1,
-            rect.width,
-            1,
-            COLOR_CREAM_LINE,
-        );
-        let dot_y = rect.y + 15;
-        let dots = [
-            (rect.x + 17, COLOR_TRAFFIC_RED),
-            (rect.x + 35, COLOR_TRAFFIC_AMBER),
-            (rect.x + 53, COLOR_TRAFFIC_GREEN),
-        ];
-        for (x, color) in dots {
-            fill_circle(target, x, dot_y, 6, color, 255);
-            fill_circle(target, x, dot_y, 6, 0x000000, 26);
-        }
         let title_text = window.app.title();
-        let title_width = ui_text::width(body(), title_text);
-        let available = (rect.width - 150).max(1);
-        if title_width < available {
-            ui_text::draw_centered(
+        let name_x = rect.x + 32;
+        let name_alpha = 245;
+        let name_width = ui_text::width(body(), title_text);
+        let subtitle = apps::entry(window.app).category.to_ascii_uppercase();
+        let available = rect.width - 100;
+        if name_width < available {
+            ui_text::draw(
                 target,
                 body(),
-                rect.x + 70,
-                rect.width - 140,
-                rect.y + 26,
+                name_x,
+                rect.y + 23,
                 title_text,
-                COLOR_INK,
-                235,
+                0xffffff,
+                name_alpha,
             );
-        }
-        if rect.width >= 520 {
-            let tag = if window.maximized { "MAX" } else { "RUST" };
-            ui_text::draw_tracked(
-                target,
-                small(),
-                rect.right() - ui_text::width(small(), tag) - 18,
-                rect.y + 25,
-                tag,
-                COLOR_INK_SOFT,
-                190,
-                1,
-            );
+            let sub_x = name_x + name_width + 10;
+            if rect.width >= 280 && sub_x + ui_text::width(small(), &subtitle) < rect.right() - 76 {
+                ui_text::draw_tracked(
+                    target,
+                    small(),
+                    sub_x,
+                    rect.y + 22,
+                    &subtitle,
+                    0xffffff,
+                    90,
+                    1,
+                );
+            }
         }
 
-        stroke_round(
-            target,
-            rect.x,
-            rect.y,
-            rect.width,
-            rect.height,
-            radius,
-            if focused { accent } else { 0x0a110c },
-            255,
-        );
+        // Traffic lights on the right: close, minimise, maximize.
+        let dot_y = rect.y + 19;
+        for (offset, color) in [
+            (52, COLOR_TRAFFIC_RED),
+            (34, COLOR_TRAFFIC_AMBER),
+            (16, COLOR_TRAFFIC_GREEN),
+        ] {
+            let x = rect.right() - offset;
+            fill_circle(target, x, dot_y, 6, color, 225);
+            fill_circle(target, x, dot_y, 5, color, 255);
+            fill_circle(target, x, dot_y, 6, 0x000000, 22);
+        }
 
         let content = content_rect(rect);
         target.fill_rect(
@@ -952,7 +990,7 @@ impl DesktopRenderer {
             content.y,
             content.width,
             content.height,
-            0x0b120d,
+            COLOR_CREAM,
         );
         match window.content {
             Some(page) => page.paint_clipped(
@@ -965,6 +1003,36 @@ impl DesktopRenderer {
             ),
             None => paint_app_card(target, &content, window.app, accent),
         }
+        // The page fill is rectangular; mask the two bottom corners back to
+        // the desktop so the 18 px frame radius stays visible.
+        Self::restore_corner(
+            target,
+            &corner_left,
+            rect.x,
+            rect.bottom() - radius,
+            radius,
+            true,
+        );
+        Self::restore_corner(
+            target,
+            &corner_right,
+            rect.right() - radius,
+            rect.bottom() - radius,
+            radius,
+            false,
+        );
+
+        // One-pixel light border around the translucent frame.
+        stroke_round(
+            target,
+            rect.x,
+            rect.y,
+            rect.width,
+            rect.height,
+            radius,
+            0xffffff,
+            if focused { 64 } else { 40 },
+        );
 
         // Resize grip: three rising strokes in the lower-right corner.
         for step in 0..3 {
@@ -972,6 +1040,53 @@ impl DesktopRenderer {
             let x = content.right() - 7 - step * 4;
             target.blend_rect(x, y, 3, 1, accent, if focused { 190 } else { 90 });
             target.blend_rect(x + 2, y, 1, 3, accent, if focused { 190 } else { 90 });
+        }
+    }
+
+    /// Restore one bottom corner square outside the frame's round outline.
+    fn restore_corner(
+        target: &mut Framebuffer,
+        pixels: &[u32],
+        x: i32,
+        y: i32,
+        radius: i32,
+        left: bool,
+    ) {
+        for row in 0..radius {
+            for column in 0..radius {
+                let dx = if left { column - radius } else { column };
+                if dx * dx + row * row > radius * radius {
+                    let pixel = pixels[(row * radius + column) as usize];
+                    target.blend_rect(x + column, y + row, 1, 1, pixel, 255);
+                }
+            }
+        }
+    }
+
+    /// Copy the blurred strip only inside the top rounded corners.
+    fn blit_glass(target: &mut Framebuffer, blurred: &[u32], rect: Rect, height: i32, radius: i32) {
+        for row in 0..height {
+            let inset = if row < radius {
+                let dy = radius - row;
+                let inner = (radius * radius - dy * dy).max(0);
+                radius - isqrt(inner as u32) as i32
+            } else {
+                0
+            };
+            let start = (rect.x + inset).max(0);
+            let end = (rect.right() - inset).min(target.width);
+            if end <= start {
+                continue;
+            }
+            let dst_y = rect.y + row;
+            if dst_y < 0 || dst_y >= target.height {
+                continue;
+            }
+            for x in start..end {
+                let column = x - rect.x;
+                let source = blurred[(row * rect.width + column).max(0) as usize];
+                target.pixels[(dst_y * target.width + x) as usize] = source;
+            }
         }
     }
 
@@ -1037,14 +1152,14 @@ impl DesktopRenderer {
             200,
         );
 
-        let field = Rect::new(panel.x + 18, panel.y + 40, panel.width - 36, 32);
+        let field = Rect::new(panel.x + 18, panel.y + 38, panel.width - 36, 36);
         fill_round(
             target,
             field.x,
             field.y,
             field.width,
             field.height,
-            10,
+            11,
             0x0a110c,
             255,
         );
@@ -1054,14 +1169,26 @@ impl DesktopRenderer {
             field.y,
             field.width,
             field.height,
-            10,
+            11,
             0xffffff,
-            22,
+            26,
         );
-        draw_search_glyph(target, field.x + 12, field.y + 10, COLOR_MUTED);
-        let query_x = field.x + 32;
+        draw_search_glyph(target, field.x + 12, field.y + 12, COLOR_MUTED);
+        let esc = Rect::new(field.right() - 44, field.y + 8, 34, 20);
+        fill_round(target, esc.x, esc.y, esc.width, esc.height, 6, 0xffffff, 16);
+        ui_text::draw_centered(
+            target,
+            small(),
+            esc.x,
+            esc.width,
+            esc.y + 14,
+            "ESC",
+            COLOR_MUTED,
+            220,
+        );
+        let query_x = field.x + 34;
         let shown = if session.launcher_query.is_empty() {
-            "Search applications"
+            "Search applications and capabilities..."
         } else {
             session.launcher_query
         };
@@ -1069,7 +1196,7 @@ impl DesktopRenderer {
             target,
             body(),
             query_x,
-            field.y + 21,
+            field.y + 23,
             shown,
             if session.launcher_query.is_empty() {
                 COLOR_DIM
@@ -1079,8 +1206,9 @@ impl DesktopRenderer {
             230,
         );
         if !session.launcher_query.is_empty() {
-            let caret_x = query_x + ui_text::width(body(), session.launcher_query) + 2;
-            target.fill_rect(caret_x, field.y + 9, 1, 15, accent);
+            let caret_x =
+                (query_x + ui_text::width(body(), session.launcher_query) + 2).min(esc.x - 8);
+            target.fill_rect(caret_x, field.y + 11, 1, 15, accent);
         }
 
         if results.is_empty() {
@@ -1088,80 +1216,165 @@ impl DesktopRenderer {
                 target,
                 body(),
                 panel.x + 24,
-                panel.y + 104,
+                panel.y + 112,
                 "No matching application",
                 COLOR_MUTED,
                 220,
             );
         }
         for (index, app) in results.iter().copied().enumerate() {
-            let row = Self::launcher_row_rect(index, target.width, target.height, results.len());
-            if row.height == 0 {
+            let card = Self::launcher_row_rect(index, target.width, target.height, results.len());
+            if card.height == 0 {
                 break;
             }
+            let hovered = session.shell.menu_hover == Some(index);
             let selected = index == 0;
-            if selected {
-                fill_round(target, row.x, row.y, row.width, row.height, 9, accent, 18);
-                target.fill_rect(row.x, row.y + 6, 2, row.height - 12, accent);
-            }
-            let icon_tile = 26;
-            let icon_x = row.x + 10;
-            let icon_y = row.y + (row.height - icon_tile) / 2;
+            let y = card.y - if hovered { 2 } else { 0 };
             fill_round(
                 target,
-                icon_x,
-                icon_y,
-                icon_tile,
-                icon_tile,
-                8,
+                card.x,
+                y,
+                card.width,
+                card.height,
+                16,
                 0xffffff,
-                if selected { 28 } else { 14 },
+                if hovered { 20 } else { 8 },
             );
+            stroke_round(
+                target,
+                card.x,
+                y,
+                card.width,
+                card.height,
+                16,
+                if selected { accent } else { 0xffffff },
+                if selected {
+                    90
+                } else if hovered {
+                    40
+                } else {
+                    18
+                },
+            );
+            let tile = 36;
+            let tile_x = card.x + 12;
+            let tile_y = y + (card.height - tile) / 2;
+            fill_round(target, tile_x, tile_y, tile, tile, 10, 0xffffff, 16);
             paint_app_glyph(
                 target,
                 app,
-                icon_x + icon_tile / 2,
-                icon_y + icon_tile / 2,
-                16,
+                tile_x + tile / 2,
+                tile_y + tile / 2,
+                19,
                 app.accent(session.theme),
+            );
+            let text_x = card.x + 60;
+            let tall = card.height >= 72;
+            let category = apps::entry(app).category.to_ascii_uppercase();
+            ui_text::draw_tracked(
+                target,
+                small(),
+                text_x,
+                y + if tall { 22 } else { 19 },
+                &category,
+                accent,
+                210,
+                1,
             );
             ui_text::draw(
                 target,
                 body(),
-                row.x + 46,
-                row.y + 22,
+                text_x,
+                y + if tall { 41 } else { 35 },
                 apps::entry(app).name,
-                if selected { COLOR_TEXT } else { COLOR_MUTED },
-                240,
+                COLOR_TEXT,
+                245,
             );
-            let category = apps::entry(app).category;
-            let category_width = ui_text::width(small(), category);
-            ui_text::draw_tracked(
+            let description = clip_face(
+                ui_text::doc_small(),
+                apps::entry(app).description,
+                card.width - 88,
+            );
+            ui_text::draw(
                 target,
-                small(),
-                row.right() - category_width - 14,
-                row.y + 22,
-                category,
-                COLOR_DIM,
-                210,
-                1,
+                ui_text::doc_small(),
+                text_x,
+                y + if tall { 58 } else { 51 },
+                &description,
+                0xffffff,
+                88,
+            );
+            // Chevron: two clean strokes, not a dotted line.
+            let chevron_x = card.right() - 21;
+            let chevron_y = y + card.height / 2;
+            line(
+                target,
+                chevron_x,
+                chevron_y - 4,
+                chevron_x + 4,
+                chevron_y,
+                COLOR_MUTED,
+                190,
+            );
+            line(
+                target,
+                chevron_x + 4,
+                chevron_y,
+                chevron_x,
+                chevron_y + 4,
+                COLOR_MUTED,
+                190,
             );
         }
 
-        let footer = format!(
-            "{} APPS    ENTER OPEN    ESC CLOSE    ALT+TAB SWITCH",
-            apps::APPS.len()
+        let narrow = panel.width < 560;
+        let footer_y = panel.bottom() - if narrow { 27 } else { 17 };
+        let counts = format!(
+            "{} PROCESSES   {} NODES",
+            session.status.process_count, session.status.vfs_entries
         );
         ui_text::draw_tracked(
             target,
             small(),
             panel.x + 22,
-            panel.bottom() - 16,
-            &footer,
+            footer_y,
+            &counts,
             COLOR_DIM,
             200,
             1,
         );
+        let axiom = "AXIOM / 1.0";
+        ui_text::draw(
+            target,
+            small(),
+            panel.right() - ui_text::width(small(), axiom) - 22,
+            footer_y,
+            axiom,
+            accent,
+            235,
+        );
+        let help = "ENTER OPEN   ESC CLOSE   ALT+TAB";
+        if narrow {
+            ui_text::draw_tracked(
+                target,
+                small(),
+                panel.x + 22,
+                footer_y + 14,
+                help,
+                COLOR_DIM,
+                190,
+                1,
+            );
+        } else {
+            let help_x = panel.x
+                + 24
+                + ui_text::width(small(), &counts)
+                + counts.chars().count() as i32
+                + 24;
+            if help_x + ui_text::width(small(), help) < panel.right() - 100 {
+                ui_text::draw_tracked(target, small(), help_x, footer_y, help, COLOR_DIM, 190, 1);
+            }
+        }
     }
 
     // ----------------------------------------------------------------- boot
@@ -1182,9 +1395,18 @@ impl DesktopRenderer {
         }
 
         let accent = session.theme.accent_rgb();
-        let cx = width * 76 / 100;
-        let cy = offset + height * 47 / 100;
-        let radius = (width.min(height) * 36 / 100).clamp(120, 420);
+        let narrow = width < 620;
+        let cx = if narrow {
+            width * 56 / 100
+        } else {
+            width * 76 / 100
+        };
+        let cy = offset + height * if narrow { 68 } else { 47 } / 100;
+        let radius = if narrow {
+            (width * 28 / 100).clamp(78, 130)
+        } else {
+            (width.min(height) * 36 / 100).clamp(120, 420)
+        };
         for step in 0..14 {
             Self::soft_disc(
                 target,
@@ -1266,36 +1488,42 @@ impl DesktopRenderer {
             );
         }
 
-        // Wordmark: the pixel face at display size, with the second line dim.
-        let scale = if width < 520 {
-            4
-        } else if width < 860 {
-            6
-        } else {
-            9
-        };
+        // Wordmark: the anti-aliased display face at weight 700, with the
+        // second line dim. Tight tracking keeps the two lines together.
+        let face = ui_text::display();
         let reveal = if session.theme.motion {
             (elapsed * 100 / 360).min(100)
         } else {
             100
         };
         let lift = (100 - reveal) * 26 / 100;
-        let word_y = offset + height * 34 / 100 + lift;
-        draw_text_blend(target, pad, word_y, "AURORA", COLOR_TEXT, scale, 255);
-        draw_text_blend(
+        let word_y = offset + height * 30 / 100 + lift;
+        ui_text::draw_tracked(
             target,
+            face,
             pad,
-            word_y + 8 * scale + 6,
+            word_y + face.size,
+            "AURORA",
+            COLOR_TEXT,
+            255,
+            -2,
+        );
+        ui_text::draw_tracked(
+            target,
+            face,
+            pad,
+            word_y + face.size * 2 - 2,
             "/ OS",
             0xffffff,
-            scale,
             55,
+            -2,
         );
+        let sub_y = word_y + face.size * 2 + 30;
         ui_text::draw(
             target,
             body(),
             pad + 2,
-            word_y + 8 * scale * 2 + 42,
+            sub_y,
             "A real Rust desktop: windows, shell, files, and motion.",
             COLOR_MUTED,
             225,
@@ -1305,7 +1533,7 @@ impl DesktopRenderer {
                 target,
                 small(),
                 pad + 2,
-                word_y + 8 * scale * 2 + 64,
+                sub_y + 22,
                 "ONE CANVAS   /   NO DOM CHROME   /   SHARED COMPOSITOR",
                 COLOR_DIM,
                 200,
@@ -1317,21 +1545,30 @@ impl DesktopRenderer {
         let footer_y = offset + height - 104;
         target.blend_rect(0, footer_y - 1, width, 1, 0xffffff, 22);
         let statuses = [
-            ("SHARED RUST CORE", "READY".to_string()),
+            (
+                if width < 620 {
+                    "SHARED CORE"
+                } else {
+                    "SHARED RUST CORE"
+                },
+                "READY".to_string(),
+            ),
             (
                 "FILESYSTEM",
                 format!("{} NODES", session.status.vfs_entries),
             ),
             ("APPLICATIONS", format!("{} READY", apps::APPS.len())),
         ];
-        let column = if width < 720 {
+        let column = if width < 380 {
             (width - 2 * pad) / 2
+        } else if width < 720 {
+            (width - 2 * pad) / 3
         } else {
             190
         };
         for (index, (name, value)) in statuses.iter().enumerate() {
             let x = pad + index as i32 * column;
-            if width < 720 && index == 2 {
+            if width < 380 && index == 2 {
                 continue;
             }
             let dot_color = if ready { accent } else { COLOR_DIM };
@@ -1447,33 +1684,51 @@ pub fn content_rect(rect: Rect) -> Rect {
     }
 }
 
+fn clip_face(face: &crate::ui_font::Face, text: &str, max_width: i32) -> String {
+    if ui_text::width(face, text) <= max_width {
+        return text.to_string();
+    }
+    let ellipsis = "...";
+    let mut out = String::new();
+    let mut used = ui_text::width(face, ellipsis);
+    for c in text.chars() {
+        let advance = ui_text::advance(face, c);
+        if used + advance > max_width {
+            break;
+        }
+        out.push(c);
+        used += advance;
+    }
+    out.push_str(ellipsis);
+    out
+}
+
 fn paint_app_card(target: &mut Framebuffer, content: &Rect, app: DesktopApp, accent: u32) {
     target.fill_rect(
         content.x,
         content.y,
         content.width,
         content.height,
-        0x121a14,
+        COLOR_CREAM,
     );
-    target.fill_rect(content.x, content.y, 3, content.height, accent);
     let entry = apps::entry(app);
-    paint_app_glyph(target, app, content.x + 38, content.y + 38, 32, accent);
+    paint_app_glyph(target, app, content.x + 38, content.y + 42, 34, accent);
     ui_text::draw(
         target,
-        title(),
+        head(),
         content.x + 70,
-        content.y + 34,
+        content.y + 46,
         entry.name,
-        COLOR_TEXT,
-        245,
+        COLOR_INK,
+        255,
     );
     ui_text::draw_tracked(
         target,
         small(),
         content.x + 70,
-        content.y + 52,
-        entry.category,
-        accent,
+        content.y + 64,
+        &entry.category.to_ascii_uppercase(),
+        0x4f6f1b,
         230,
         2,
     );
@@ -1481,10 +1736,10 @@ fn paint_app_card(target: &mut Framebuffer, content: &Rect, app: DesktopApp, acc
         target,
         body(),
         content.x + 24,
-        content.y + 90,
+        content.y + 104,
         entry.description,
-        COLOR_MUTED,
-        225,
+        COLOR_INK_SOFT,
+        235,
     );
 }
 
@@ -1645,41 +1900,6 @@ fn line(target: &mut Framebuffer, x0: i32, y0: i32, x1: i32, y1: i32, color: u32
             y += sy;
         }
     }
-}
-
-fn draw_text_blend(
-    target: &mut Framebuffer,
-    x: i32,
-    y: i32,
-    text: &str,
-    color: u32,
-    scale: i32,
-    alpha: u8,
-) -> i32 {
-    let mut cursor = x;
-    for c in text.chars() {
-        let glyph = crate::font::glyph(c);
-        for (row, bits) in glyph.iter().enumerate() {
-            for column in 0..8 {
-                if bits & (1 << column) != 0 {
-                    target.blend_rect(
-                        cursor + column * scale,
-                        y + row as i32 * scale,
-                        scale,
-                        scale,
-                        color,
-                        alpha,
-                    );
-                }
-            }
-        }
-        cursor += 8 * scale;
-    }
-    cursor - x
-}
-
-fn draw_wordmark(target: &mut Framebuffer, x: i32, y: i32, scale: i32, alpha: u8) {
-    draw_text_blend(target, x, y, "AURORA", 0xdfe9d8, scale, alpha);
 }
 
 fn paint_app_glyph(
@@ -1958,6 +2178,7 @@ mod tests {
             allocator_total_kib: 8_192,
             animation_frame: 40,
             vfs_entries: 12,
+            process_count: 3,
         }
     }
 
@@ -2077,6 +2298,13 @@ mod tests {
         DesktopRenderer::paint_backdrop(&mut first, theme, 0);
         DesktopRenderer::paint_backdrop(&mut second, theme, 370);
         assert_eq!(first.pixels, second.pixels);
+    }
+
+    #[test]
+    fn launcher_grid_and_titlebar_metrics_match_the_shell() {
+        assert!(DesktopRenderer::launcher_columns(1024) >= 2);
+        assert_eq!(DesktopRenderer::launcher_columns(412), 1);
+        assert_eq!(DesktopRenderer::TITLE_HEIGHT, 38);
     }
 
     #[test]

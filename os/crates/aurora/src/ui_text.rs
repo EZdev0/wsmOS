@@ -1,12 +1,43 @@
 //! Anti-aliased shell text drawn from the generated coverage atlas.
 //!
-//! Document pages keep the 8x8 font so their measured layout stays stable.
-//! The shell (top bar, dock, launcher, window titles, boot screen) uses these
-//! proportional faces instead, which gives the compositor the softer, modern
-//! text its chrome is designed around.
+//! The shell and document surfaces use these proportional faces. Only the
+//! Terminal keeps the 8x8 raster font, so it stays a terminal.
 
 use crate::raster::Framebuffer;
-use crate::ui_font::{self, Face, BODY, SMALL, TITLE};
+use crate::ui_font::{self, Face, BODY, DISPLAY, DOC, DOC_SMALL, HEAD, SMALL, TITLE};
+
+/// Font selector stored in a layout item. `MONO` is the 8x8 terminal face.
+pub const MONO: u8 = 0;
+pub const DOC_SMALL_KIND: u8 = 1;
+pub const DOC_KIND: u8 = 2;
+pub const HEAD_KIND: u8 = 3;
+pub const DISPLAY_KIND: u8 = 4;
+
+pub fn face_for(kind: u8) -> &'static Face {
+    match kind {
+        DOC_SMALL_KIND => &DOC_SMALL,
+        DOC_KIND => &DOC,
+        HEAD_KIND => &HEAD,
+        DISPLAY_KIND => &DISPLAY,
+        _ => &DOC,
+    }
+}
+
+pub fn kind_height(kind: u8) -> i32 {
+    if kind == MONO {
+        8
+    } else {
+        face_for(kind).size
+    }
+}
+
+pub fn kind_advance(kind: u8, c: char) -> i32 {
+    if kind == MONO {
+        0
+    } else {
+        advance(face_for(kind), c)
+    }
+}
 
 /// Advance width of `text` in pixels, without kerning.
 pub fn width(face: &Face, text: &str) -> i32 {
@@ -127,6 +158,26 @@ pub fn body() -> &'static Face {
 /// The heading and brand face.
 pub fn title() -> &'static Face {
     &TITLE
+}
+
+/// Small document copy.
+pub fn doc_small() -> &'static Face {
+    &DOC_SMALL
+}
+
+/// Standard document copy.
+pub fn doc() -> &'static Face {
+    &DOC
+}
+
+/// Document headings.
+pub fn head() -> &'static Face {
+    &HEAD
+}
+
+/// The large boot wordmark.
+pub fn display() -> &'static Face {
+    &DISPLAY
 }
 
 fn glyph_index(c: char) -> Option<usize> {

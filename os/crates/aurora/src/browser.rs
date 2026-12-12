@@ -2,9 +2,10 @@
 
 use crate::css::Stylesheet;
 use crate::html::Document;
-use crate::layout::{layout_document, Item, Layout};
+use crate::layout::{layout_document_with_font, Item, Layout};
 use crate::raster::Framebuffer;
 use crate::style::{compute_styles, ComputedStyle};
+use crate::ui_text::{self, MONO};
 use crate::url::Url;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -21,6 +22,8 @@ pub struct Page {
     layout_w: i32,
     bg: u32,
     dirty: bool,
+    /// The Terminal keeps the 8x8 raster face; every other page is sans.
+    mono: bool,
 }
 
 #[derive(Default)]
@@ -61,6 +64,7 @@ impl Page {
             layout_w: 0,
             bg: 0xFFFFFF,
             dirty: true,
+            mono: url.starts_with("aurora://terminal"),
         }
     }
 
@@ -75,7 +79,7 @@ impl Page {
         }
         let refs: Vec<&Stylesheet> = self.sheets.iter().collect();
         self.styles = compute_styles(&self.doc, &refs);
-        self.layout = layout_document(&self.doc, &self.styles, width);
+        self.layout = layout_document_with_font(&self.doc, &self.styles, width, !self.mono);
         self.layout_w = width;
         self.dirty = false;
         self.bg = 0xFFFFFF;
@@ -112,6 +116,7 @@ impl Page {
                     text,
                     color,
                     scale,
+                    font,
                     bold,
                     italic,
                 } => {
@@ -119,7 +124,11 @@ impl Page {
                     if sy + 8 * scale < 0 || sy > fb.height {
                         continue;
                     }
-                    fb.draw_text(*x, sy, text, *color, *scale, *bold, *italic);
+                    if *font == MONO {
+                        fb.draw_text(*x, sy, text, *color, *scale, *bold, *italic);
+                    } else {
+                        ui_text::draw(fb, ui_text::face_for(*font), *x, sy, text, *color, 255);
+                    }
                 }
             }
         }
@@ -156,6 +165,7 @@ impl Page {
                     text,
                     color,
                     scale,
+                    font,
                     bold,
                     italic,
                 } => {
@@ -163,7 +173,11 @@ impl Page {
                     if sy + 8 * scale < y || sy > y + h {
                         continue;
                     }
-                    fb.draw_text(x + *ix, sy, text, *color, *scale, *bold, *italic);
+                    if *font == MONO {
+                        fb.draw_text(x + *ix, sy, text, *color, *scale, *bold, *italic);
+                    } else {
+                        ui_text::draw(fb, ui_text::face_for(*font), x + *ix, sy, text, *color, 255);
+                    }
                 }
             }
         }
@@ -270,6 +284,65 @@ mod tests {
         b.visit("d"); // drops "c"
         assert!(!b.can_forward());
         assert_eq!(b.history_len(), 3);
+    }
+
+    #[test]
+    fn terminal_pre_text_wraps_whole_words_only() {
+        use crate::layout::Item;
+        let mut page = Page::new(
+            "aurora://terminal",
+            "<body style='margin:0'><pre>alpha beta gamma</pre></body>",
+        );
+        page.relayout(150);
+        let mut lines: Vec<(i32, String)> = Vec::new();
+        for item in &page.layout().items {
+            if let Item::Text { y, x, text, .. } = item {
+                if let Some((_, line)) = lines.iter_mut().find(|(line_y, _)| line_y == y) {
+                    if *x > 20 {
+                        line.push(' ');
+                    }
+                    line.push_str(text);
+                } else {
+                    lines.push((*y, text.clone()));
+                }
+            }
+        }
+        let texts: Vec<&str> = lines.iter().map(|(_, text)| text.as_str()).collect();
+        assert_eq!(texts, ["alpha", "beta", "gamma"]);
+
+        let mut punctuation = Page::new(
+            "aurora://terminal",
+            "<body style='margin:0'><pre>alpha .</pre></body>",
+        );
+        punctuation.relayout(150);
+        let first = punctuation
+            .layout()
+            .items
+            .iter()
+            .find_map(|item| match item {
+                Item::Text { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(first, "alpha.");
+
+        // A long word ending in punctuation may be chunked, but the final
+        // chunk must never be a lone punctuation glyph at any width.
+        let mut long = Page::new(
+            "aurora://terminal",
+            "<body style='margin:0'><pre>abcdef.</pre></body>",
+        );
+        for width in 60..300 {
+            long.relayout(width);
+            for item in &long.layout().items {
+                if let Item::Text { text, .. } = item {
+                    assert!(
+                        !matches!(text.as_str(), "." | "," | ";" | ":" | "!" | "?"),
+                        "lone punctuation at width {width}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

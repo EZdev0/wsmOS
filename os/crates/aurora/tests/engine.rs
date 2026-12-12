@@ -4,6 +4,7 @@ use aurora::browser::Page;
 use aurora::http;
 use aurora::pages;
 use aurora::raster::Framebuffer;
+use aurora::ui_text;
 
 fn render(html: &str, w: i32, h: i32) -> (Page, Framebuffer) {
     let mut page = Page::new("http://test.local/", html);
@@ -217,10 +218,14 @@ fn table_columns_align_across_rows_and_shrink_to_fit() {
         <tr><td>aaaaaaaaaaaa</td><td style='background:#00ff00'>x</td></tr>\
         <tr><td>b</td><td style='background:#0000ff'>y</td></tr></table></body>";
     let (_, fb) = render(html, 600, 120);
-    // 12 chars * 16px = 192px first column
-    assert_eq!(fb.get(192, 2), 0x00ff00);
-    assert_eq!(fb.get(191, 2), 0xffffff);
-    assert_eq!(fb.get(192, 43), 0x0000ff);
+    // The first column is as wide as its longest cell in the document face.
+    let cell = ui_text::width(ui_text::doc(), "aaaaaaaaaaaa");
+    assert_eq!(fb.get(cell, 2), 0x00ff00);
+    assert_eq!(fb.get(cell - 1, 2), 0xffffff);
+    let blue_y = (0..120)
+        .find(|y| fb.get(cell, *y) == 0x0000ff)
+        .expect("the second row is painted below the first");
+    assert!(blue_y > 20);
     // shrink-to-fit: nothing painted far right of the table
     assert_eq!(fb.get(400, 2), 0xffffff);
 }
@@ -268,9 +273,11 @@ fn table_cell_height_is_a_minimum_not_a_clip() {
 fn center_element_centers_shrink_to_fit_tables_but_not_their_text() {
     let html = "<body style='margin:0'><center><table cellpadding=0><tr><td style='background:#00ff00'>ab</td></tr></table></center></body>";
     let (_, fb) = render(html, 400, 60);
-    // table is 32px wide, centered in 400px: starts at x = 184
-    assert_eq!(fb.get(183, 2), 0xffffff);
-    assert_eq!(fb.get(184, 2), 0x00ff00);
-    assert_eq!(fb.get(215, 2), 0x00ff00);
-    assert_eq!(fb.get(216, 2), 0xffffff);
+    // The table is as wide as "ab" in the document face and is centered.
+    let width = ui_text::width(ui_text::doc(), "ab");
+    let start = (400 - width) / 2;
+    assert_eq!(fb.get(start - 1, 2), 0xffffff);
+    assert_eq!(fb.get(start, 2), 0x00ff00);
+    assert_eq!(fb.get(start + width - 1, 2), 0x00ff00);
+    assert_eq!(fb.get(start + width, 2), 0xffffff);
 }

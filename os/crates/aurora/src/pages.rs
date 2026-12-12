@@ -1,25 +1,45 @@
 //! Local, dependency-free pages rendered by the Aurora Rust document engine.
 
+use alloc::format;
 use alloc::string::{String, ToString};
 
-pub const HOME: &str = r##"<!doctype html>
-<html><head><title>wsmOS Aurora</title>
-<style>
-body { background: #0b1020; color: #dfe7ff; margin: 0; padding: 18px 24px; }
-.hero { background: #15213d; padding: 18px 22px; border-bottom: 3px solid #59d9e8; }
-.hero h1 { color: #ffffff; margin: 0 0 6px 0; font-size: 30px; }
-.hero p { color: #aebcdf; margin: 0; }
-h2 { color: #59d9e8; font-size: 21px; margin: 18px 0 8px 0; }
-.card { background: #131d33; border: 1px solid #31405b; padding: 10px 14px; margin: 10px 0; }
-td, th { border: 1px solid #31405b; padding: 8px 10px; }
-th { background: #192643; color: #59d9e8; }
-a { color: #f4c96b; }
-code { color: #ff9acb; }
-.ok { color: #71e6b1; }
-.dim { color: #9cadc9; }
-</style></head>
-<body>
-<div class="hero"><h1>wsmOS / Aurora</h1><p>A Rust-first, experimental x86_64 operating system with its own software renderer.</p></div>
+/// The one page surface shared by built-in pages and app windows. Cream paper,
+/// ink text, lime link highlights, and no dark editor chrome.
+pub const PAGE_CSS: &str = r#"
+body{background:#f6f7f4;color:#1b241e;padding:20px 24px;font-size:16px}
+h1{color:#1b241e;font-size:1.5em;font-weight:400;margin:0 0 12px 0}
+h2{color:#1b241e;font-size:1.08em;font-weight:400;margin:18px 0 6px 0}
+p{margin:8px 0;line-height:1.45}
+a{color:#5f841f;text-decoration:underline;border-bottom:2px solid #c9f57a}
+.dim{color:#727a70}
+.ok{color:#3f5a1b}
+.big{font-size:24px;color:#3f5a1b}
+.hero{background:#eef0e8;padding:18px 20px;margin:0 0 12px 0;border-radius:14px}
+.card{background:#eef0e8;padding:12px 14px;margin:10px 0;border-radius:14px}
+pre{background:#ecefe5;color:#1b241e;padding:12px;white-space:pre-wrap}
+code{color:#3f5a1b}
+table{border-collapse:collapse;margin:8px 0}
+td,th{border:1px solid #d7dccf;padding:6px 9px;text-align:left}
+th{color:#3f5a1b;background:#e9ece3}
+.box{background:#eef0e8;border:3px solid #b9cfa0;padding:10px;margin:12px 0}
+.center{text-align:center}
+.right{text-align:right}
+.narrow{width:50%;margin:0 auto;background:#e9ece3;padding:8px}
+#special{color:#3f5a1b;font-weight:bold}
+ul.plain{list-style:none;padding-left:0}
+"#;
+
+fn page(title: &str, body: &str) -> String {
+    format!(
+        "<!doctype html><html><head><title>{}</title><style>{}</style></head><body>{}</body></html>",
+        title, PAGE_CSS, body
+    )
+}
+
+pub fn home() -> String {
+    page(
+        "wsmOS Aurora",
+        r#"<div class="hero"><h1>wsmOS / Aurora</h1><p>A Rust-first, experimental x86_64 operating system with its own software renderer.</p></div>
 <h2>Welcome to the desktop</h2>
 <div class="card"><p>The kernel, framebuffer compositor, document parser, CSS cascade, layout engine, and pixel painter are written in Rust. No JavaScript is part of the operating system.</p>
 <p class="ok">Boot state: online. Use F1-F6 to switch workspaces; press 3 for the live terminal, type a command, and press Enter.</p></div>
@@ -33,27 +53,14 @@ code { color: #ff9acb; }
 <tr><td>F6 / 6</td><td>Render Lab</td><td>HTML, CSS, lists, tables, text wrapping, and paint test</td></tr></table>
 <h2>Next steps</h2>
 <div class="card"><p>This is an early, real bare-metal kernel, not a Linux distribution or a production-safe daily OS. Network drivers, persistent storage, process isolation, and mouse input remain planned work.</p>
-<p class="dim">The browser engine currently renders local and built-in documents. The WASM target exposes the same Rust core through a small C ABI.</p></div>
-</body></html>"##;
+<p class="dim">The browser engine currently renders local and built-in documents. The WASM target exposes the same Rust core through a small C ABI.</p></div>"#,
+    )
+}
 
-pub const FEATURES: &str = r##"<!doctype html>
-<html><head><title>Aurora Render Lab</title>
-<style>
-body { font-size: 16px; background: #101627; color: #e7edfa; padding: 16px 24px; }
-h1 { color: #ff9acb; border-bottom: 2px solid #ff9acb; }
-.box { background: #1d2a45; border: 3px solid #536dfe; padding: 10px; margin: 12px 0; }
-.center { text-align: center; }
-.right { text-align: right; }
-.narrow { width: 50%; margin: 0 auto; background: #26324b; padding: 8px; }
-#special { color: #71e6b1; font-weight: bold; }
-ul.plain { list-style: none; padding-left: 0; }
-td, th { border: 1px solid #64748b; padding: 4px 8px; }
-th { background: #202d48; color: #f4c96b; }
-a { color: #59d9e8; }
-pre { background: #0b1220; color: #71e6b1; padding: 8px; }
-</style></head>
-<body>
-<h1>Renderer verification</h1>
+pub fn features() -> String {
+    page(
+        "Aurora Render Lab",
+        r#"<h1>Renderer verification</h1>
 <p>Inline formatting: <b>bold</b>, <i>italic</i>, <u>underline</u>, <s>strike-through</s> and a <a href="about:home">local link</a>.</p>
 <div class="box">A bounded box with background, border and padding. Long text wraps in the Rust layout engine and remains clipped to the framebuffer viewport.</div>
 <p class="center">Centered text</p>
@@ -71,21 +78,14 @@ pre { background: #0b1220; color: #71e6b1; padding: 8px; }
 <pre>fn main() {
     println!("hello, aurora");
 }</pre>
-<p>Entities: &lt;tag&gt; &amp; &copy; 2026 &mdash; rendered as text.</p>
-</body></html>"##;
+<p>Entities: &lt;tag&gt; &amp; &copy; 2026 &mdash; rendered as text.</p>"#,
+    )
+}
 
-pub const KERNEL: &str = r##"<!doctype html>
-<html><head><title>Aurora Kernel Notes</title>
-<style>
-body { background: #101627; color: #dfe7ff; padding: 16px 24px; }
-h1 { color: #59d9e8; }
-th { background: #1b2942; color: #f4c96b; }
-td, th { padding: 5px 8px; border: 1px solid #3b4964; }
-pre { background: #0b1220; color: #71e6b1; padding: 8px; }
-a { color: #59d9e8; }
-</style></head>
-<body>
-<h1>Kernel architecture</h1>
+pub fn kernel() -> String {
+    page(
+        "Aurora Kernel Notes",
+        r#"<h1>Kernel architecture</h1>
 <table border="1">
 <tr><th>Layer</th><th>Current implementation</th></tr>
 <tr><td>Boot</td><td>Multiboot 1 header, x86_64 long-mode transition</td></tr>
@@ -104,20 +104,14 @@ free
 kinfo
 poweroff</pre>
 <p>The desktop terminal and the COM1 serial console both run this Rust shell. Press F3, type a command, and press Enter; Esc returns to Overview.</p>
-<p><a href="about:home">Return to the desktop overview</a></p>
-</body></html>"##;
+<p><a href="about:home">Return to the desktop overview</a></p>"#,
+    )
+}
 
-pub const TERMINAL: &str = r##"<!doctype html>
-<html><head><title>Aurora Terminal</title>
-<style>
-body { background: #0b1220; color: #dfe7ff; padding: 18px 24px; }
-h1 { color: #71e6b1; }
-pre { background: #101a2b; color: #b8f3d4; padding: 12px; border: 1px solid #31405b; }
-code { color: #59d9e8; }
-p { color: #aebcdf; }
-</style></head>
-<body>
-<h1>Aurora shell</h1>
+pub fn terminal() -> String {
+    page(
+        "Aurora Terminal",
+        r#"<h1>Aurora shell</h1>
 <p>The live terminal is in the desktop (F3). The same shell is also available over COM1; in QEMU, connect the serial port with <code>-serial stdio</code>.</p>
 <pre>help
 pwd
@@ -128,32 +122,39 @@ write /tmp/demo/hello.txt "Hello from Rust"
 cat /tmp/demo/hello.txt
 ps
 kinfo</pre>
-<p>Esc leaves the terminal. F1-F6 switch workspaces, and the number row works while the terminal is not focused. The shell does not execute host commands.</p>
-</body></html>"##;
+<p>Esc leaves the terminal. F1-F6 switch workspaces, and the number row works while the terminal is not focused. The shell does not execute host commands.</p>"#,
+    )
+}
 
-pub const FILES: &str = r##"<!doctype html>
-<html><head><title>Aurora Files</title>
-<style>
-body { background: #101627; color: #dfe7ff; padding: 18px 24px; }
-h1 { color: #ff9acb; }
-td, th { border: 1px solid #3b4964; padding: 6px 10px; }
-th { background: #1b2942; color: #59d9e8; }
-.dim { color: #9cadc9; }
-</style></head>
-<body><h1>Virtual filesystem</h1>
+pub fn files() -> String {
+    page(
+        "Aurora Files",
+        r#"<h1>Virtual filesystem</h1>
 <p class="dim">The table below is generated from the kernel's current in-memory VFS.</p>
-<table border="1"><tr><th>Name</th><th>Kind</th><th>Bytes</th></tr></table>
-</body></html>"##;
+<table border="1"><tr><th>Name</th><th>Kind</th><th>Bytes</th></tr></table>"#,
+    )
+}
+
+/// A minimal page for kernel-side app surfaces that have no live data.
+pub fn app(title: &str, heading: &str, body: &str) -> String {
+    page(
+        title,
+        &format!(
+            "<h1>{}</h1><p>{}</p><p><a href=\"about:home\">System overview</a></p>",
+            heading, body
+        ),
+    )
+}
 
 pub fn builtin(name: &str) -> Option<String> {
     let normalized = name.trim().to_ascii_lowercase();
     let normalized = normalized.strip_prefix("about:").unwrap_or(&normalized);
     match normalized {
-        "home" | "" => Some(HOME.to_string()),
-        "features" | "test" => Some(FEATURES.to_string()),
-        "kernel" => Some(KERNEL.to_string()),
-        "terminal" => Some(TERMINAL.to_string()),
-        "files" => Some(FILES.to_string()),
+        "home" | "" => Some(home()),
+        "features" | "test" => Some(features()),
+        "kernel" => Some(kernel()),
+        "terminal" => Some(terminal()),
+        "files" => Some(files()),
         "blank" => Some("<html><body></body></html>".to_string()),
         _ => None,
     }
@@ -171,5 +172,25 @@ mod tests {
         assert!(builtin("about:terminal").is_some());
         assert!(builtin("about:files").is_some());
         assert!(builtin("about:nope").is_none());
+    }
+
+    #[test]
+    fn every_builtin_page_uses_the_cream_surface() {
+        for name in [
+            "about:home",
+            "about:features",
+            "about:kernel",
+            "about:terminal",
+            "about:files",
+        ] {
+            let html = builtin(name).unwrap();
+            assert!(html.contains("#f6f7f4"), "{name} is not cream");
+            assert!(!html.contains("#0b1020"), "{name} still has navy");
+            assert!(!html.contains("#101627"), "{name} still has navy");
+            assert!(
+                html.contains("border-bottom:2px solid #c9f57a"),
+                "{name} does not carry the link accent"
+            );
+        }
     }
 }

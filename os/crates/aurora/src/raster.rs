@@ -219,6 +219,50 @@ impl Framebuffer {
         cx - x
     }
 
+    /// An exact copy of a screen region, used to restore rounded window
+    /// corners after the opaque page content has been painted.
+    pub fn copy_rect(&self, x: i32, y: i32, w: i32, h: i32) -> Vec<u32> {
+        let mut out = Vec::with_capacity((w.max(1) * h.max(1)) as usize);
+        for row in 0..h.max(1) {
+            for column in 0..w.max(1) {
+                let sx = (x + column).clamp(0, self.width - 1);
+                let sy = (y + row).clamp(0, self.height - 1);
+                out.push(self.pixels[(sy * self.width + sx) as usize]);
+            }
+        }
+        out
+    }
+
+    /// A box-blurred copy of a screen region, used by the translucent window
+    /// title bars. Reading the already-composited pixels keeps the blur over
+    /// the wallpaper and over lower windows, not over an imagined backdrop.
+    pub fn blurred_rect(&self, x: i32, y: i32, w: i32, h: i32, radius: i32) -> Vec<u32> {
+        let (w, h) = (w.max(1), h.max(1));
+        let radius = radius.max(1);
+        let mut out = Vec::with_capacity((w * h) as usize);
+        for row in 0..h {
+            for column in 0..w {
+                let mut red = 0u32;
+                let mut green = 0u32;
+                let mut blue = 0u32;
+                let mut count = 0u32;
+                for dy in (-radius..=radius).step_by(2) {
+                    let sy = (y + row + dy).clamp(0, self.height - 1);
+                    for dx in (-radius..=radius).step_by(2) {
+                        let sx = (x + column + dx).clamp(0, self.width - 1);
+                        let pixel = self.pixels[(sy * self.width + sx) as usize];
+                        red += (pixel >> 16) & 0xff;
+                        green += (pixel >> 8) & 0xff;
+                        blue += pixel & 0xff;
+                        count += 1;
+                    }
+                }
+                out.push(((red / count) << 16) | ((green / count) << 8) | (blue / count));
+            }
+        }
+        out
+    }
+
     /// Convert to RGBA bytes (for HTML canvas `ImageData`).
     pub fn write_rgba(&self, out: &mut Vec<u8>) {
         out.clear();

@@ -155,6 +155,7 @@ pub struct DesktopSession {
     enter_started: Option<u32>,
     launcher_started: Option<u32>,
     hover: Option<usize>,
+    menu_hover: Option<usize>,
     open_times: Vec<(u32, u32)>,
     ready: bool,
 }
@@ -206,6 +207,7 @@ impl DesktopSession {
             enter_started: None,
             launcher_started: None,
             hover: None,
+            menu_hover: None,
             open_times: Vec::new(),
             // Every subsystem above is constructed before this value exists,
             // so the boot screen's ready state is structural, not a timer.
@@ -325,6 +327,7 @@ impl DesktopSession {
         self.launcher = open;
         self.launcher_started = if open { Some(self.clock_ms()) } else { None };
         self.hover = None;
+        self.menu_hover = None;
         self.dirty = true;
     }
 
@@ -532,6 +535,24 @@ impl DesktopSession {
     }
 
     pub fn pointer_move(&mut self, x: i32, y: i32) -> bool {
+        if self.launcher {
+            let results = apps::launch_filter(&self.query);
+            let hover = results.iter().enumerate().find_map(|(index, _)| {
+                let card = DesktopRenderer::launcher_row_rect(
+                    index,
+                    self.size.0,
+                    self.size.1,
+                    results.len(),
+                );
+                (card.height > 0 && card.contains(x, y)).then_some(index)
+            });
+            if hover == self.menu_hover {
+                return false;
+            }
+            self.menu_hover = hover;
+            self.dirty = true;
+            return true;
+        }
         let Some(drag) = self.drag else {
             let hover = DesktopApp::DOCK.iter().enumerate().find_map(|(index, _)| {
                 DesktopRenderer::dock_slot_rect(index, self.size.0, self.size.1)
@@ -1011,6 +1032,7 @@ impl DesktopSession {
             allocator_total_kib: self.os.frames.total() as u64 * 4,
             animation_frame: self.frame,
             vfs_entries: self.os.vfs.count(),
+            process_count: self.os.sched.procs.len(),
         };
         DesktopRenderer::render(
             target,
@@ -1031,6 +1053,7 @@ impl DesktopSession {
                     enter: self.enter,
                     launcher_enter: self.launcher_progress(),
                     hover: self.hover,
+                    menu_hover: self.menu_hover,
                     ready: self.ready,
                     time_ms: self.boot_elapsed(),
                 },
@@ -1122,10 +1145,7 @@ impl DesktopSession {
             ));
         }
         body.push_str("<p class=\"dim\">Click a folder to enter it. Click a file to read it. Backspace goes up.</p>");
-        (
-            String::from("aurora://files"),
-            page("Files", &body, self.os.theme.accent_rgb()),
-        )
+        (String::from("aurora://files"), page("Files", &body))
     }
 
     fn editor_page(&self) -> (String, String) {
@@ -1142,7 +1162,7 @@ impl DesktopSession {
         );
         (
             String::from("vfs://home/user/notes.txt"),
-            page("Editor", &body, self.os.theme.accent_rgb()),
+            page("Editor", &body),
         )
     }
 
@@ -1170,10 +1190,7 @@ impl DesktopSession {
             if self.os.theme.motion { "on" } else { "paused" }
         ));
         body.push_str("<p class=\"dim\">Keys: 1-4 accent, W wallpaper, M motion.</p>");
-        (
-            String::from("aurora://settings"),
-            page("Settings", &body, self.os.theme.accent_rgb()),
-        )
+        (String::from("aurora://settings"), page("Settings", &body))
     }
 
     fn calculator_page(&self) -> (String, String) {
@@ -1197,10 +1214,7 @@ impl DesktopSession {
         }
         body.push_str("<p><a href=\"file:action/calc/back\">backspace</a></p>");
         body.push_str("<p class=\"dim\">Integer arithmetic, like the shell calc command.</p>");
-        (
-            String::from("aurora://calc"),
-            page("Calculator", &body, self.os.theme.accent_rgb()),
-        )
+        (String::from("aurora://calc"), page("Calculator", &body))
     }
 
     fn monitor_page(&self) -> (String, String) {
@@ -1238,10 +1252,7 @@ impl DesktopSession {
             ));
         }
         body.push_str("<p class=\"dim\">Live scheduler and allocator data, not a picture.</p>");
-        (
-            String::from("aurora://monitor"),
-            page("Monitor", &body, self.os.theme.accent_rgb()),
-        )
+        (String::from("aurora://monitor"), page("Monitor", &body))
     }
 
     fn docs_page(&self) -> (String, String) {
@@ -1267,10 +1278,7 @@ impl DesktopSession {
                 ));
             }
         }
-        (
-            String::from("aurora://docs"),
-            page("Documents", &body, self.os.theme.accent_rgb()),
-        )
+        (String::from("aurora://docs"), page("Documents", &body))
     }
 
     fn overview_page(&self) -> String {
@@ -1285,7 +1293,7 @@ impl DesktopSession {
             self.os.theme.accent.name(),
             self.os.theme.wallpaper.name()
         );
-        page("Overview", &body, self.os.theme.accent_rgb())
+        page("Overview", &body)
     }
 
     // ---------------------------------------------------------------- status
@@ -1492,26 +1500,11 @@ fn complete_command(input: &str) -> Option<String> {
     Some(format!("{} ", first))
 }
 
-fn page(title: &str, body: &str, accent: u32) -> String {
-    let accent = format!("#{:06x}", accent & 0x00ff_ffff);
+fn page(title: &str, body: &str) -> String {
     format!(
-        "<!doctype html><html><head><title>{}</title><style>\
-         body {{ background:#0d1626; color:#e8efff; padding:10px 14px; }}\
-         h1 {{ color:{}; font-size:1.4em; margin:0 0 8px 0; }}\
-         h2 {{ color:{}; font-size:1.05em; margin:12px 0 4px 0; }}\
-         p {{ margin:6px 0; }}\
-         a {{ color:{}; }}\
-         .dim {{ color:#9cadc9; }}\
-         pre {{ background:#081120; padding:8px; white-space:pre-wrap; }}\
-         table {{ border-collapse:collapse; }}\
-         td, th {{ border:1px solid #31405b; padding:3px 7px; text-align:left; }}\
-         th {{ color:{}; }}\
-         </style></head><body>{}</body></html>",
+        "<!doctype html><html><head><title>{}</title><style>{}</style></head><body>{}</body></html>",
         escape_html(title),
-        accent,
-        accent,
-        accent,
-        accent,
+        crate::pages::PAGE_CSS,
         body
     )
 }
@@ -1842,6 +1835,48 @@ mod tests {
                 .unwrap()
                 .minimized
         );
+    }
+
+    #[test]
+    fn every_app_page_is_cream_and_only_terminal_uses_the_raster_face() {
+        let session = session();
+        for app in [
+            DesktopApp::Overview,
+            DesktopApp::Browser,
+            DesktopApp::Terminal,
+            DesktopApp::Files,
+            DesktopApp::Monitor,
+            DesktopApp::RenderLab,
+            DesktopApp::Editor,
+            DesktopApp::Settings,
+            DesktopApp::Calculator,
+            DesktopApp::Docs,
+        ] {
+            let (url, html) = session.app_page(app);
+            if app != DesktopApp::Terminal {
+                assert!(
+                    html.contains("#f6f7f4"),
+                    "{} does not use the cream page surface",
+                    apps::entry(app).name
+                );
+                assert!(
+                    !html.contains("#0b1020") && !html.contains("#101627"),
+                    "{} still uses navy",
+                    apps::entry(app).name
+                );
+            }
+            let mut page = Page::new(&url, &html);
+            page.relayout(600);
+            let has_mono = page.layout().items.iter().any(|item| {
+                matches!(item, crate::layout::Item::Text { font, .. } if *font == crate::ui_text::MONO)
+            });
+            assert_eq!(
+                has_mono,
+                app == DesktopApp::Terminal,
+                "{} font policy",
+                apps::entry(app).name
+            );
+        }
     }
 
     #[test]

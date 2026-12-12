@@ -274,12 +274,7 @@ fn live_html(k: &Kernel, display_ok: bool) -> String {
         "serial only"
     };
     format!(
-        "<html><head><title>System monitor</title><style>\
-         body{{background:#0b1220;color:#e4ebfa;margin:0;padding:16px 22px}}\
-         h1{{color:#59d9e8;margin:0 0 8px 0}} h2{{color:#f4c96b;font-size:20px}}\
-         td,th{{padding:5px 10px;border:1px solid #34425d}} th{{background:#192643;color:#59d9e8}}\
-         .big{{font-size:24px;color:#71e6b1}} .dim{{color:#9cadc9}} .card{{background:#131d33;padding:8px 12px;margin:8px 0}}\
-         </style></head><body>\
+        "<html><head><title>System monitor</title><style>{}</style></head><body>\
          <h1>Live system monitor</h1>\
          <p class=dim>Measurements below are read from this kernel's live state; no browser or host telemetry is used.</p>\
          <div class=card><h2>Kernel threads</h2>\
@@ -291,6 +286,7 @@ fn live_html(k: &Kernel, display_ok: bool) -> String {
          <p>Frames: {used} used / {total} total (4 KiB) &nbsp; display: {framebuffer}</p>\
          <p class=dim>Press 1-6 to switch workspaces. Arrow keys and Page Up / Page Down scroll this document. Serial console accepts shell commands.</p>\
          </body></html>",
+        aurora::pages::PAGE_CSS,
         rows = rows,
         wa = WORKER[0].load(Ordering::Relaxed),
         wb = WORKER[1].load(Ordering::Relaxed),
@@ -324,14 +320,11 @@ fn files_html(k: &Kernel) -> String {
         ));
     }
     format!(
-        "<html><head><title>Virtual filesystem</title><style>\
-         body{{background:#101627;color:#dfe7ff;padding:18px 24px}} h1{{color:#ff9acb}}\
-         td,th{{border:1px solid #3b4964;padding:6px 10px}} th{{background:#1b2942;color:#59d9e8}}\
-         .dim{{color:#9cadc9}} code{{color:#f4c96b}}\
-         </style></head><body><h1>Virtual filesystem</h1>\
+        "<html><head><title>Virtual filesystem</title><style>{}</style></head><body><h1>Virtual filesystem</h1>\
          <p class=dim>Directory <code>{}</code> from the kernel's in-memory VFS.</p>\
          <table border=1><tr><th>Name</th><th>Kind</th><th>Bytes</th></tr>{}</table>\
          <p class=dim>Use <code>cd</code>, <code>ls</code>, <code>cat</code>, <code>tree</code>, and <code>stat</code> in the terminal. The VFS is volatile and resets on reboot.</p></body></html>",
+        aurora::pages::PAGE_CSS,
         html_escape(&cwd),
         rows
     )
@@ -352,7 +345,7 @@ fn browser_html(k: &Kernel) -> String {
         }
     }
     card.push_str("</div>");
-    aurora::pages::HOME.replacen(
+    aurora::pages::home().replacen(
         "<h2>Workspaces</h2>",
         &format!("{}<h2>Workspaces</h2>", card),
         1,
@@ -372,7 +365,7 @@ fn terminal_intro() -> Terminal {
 
 fn workspace_html(app: DesktopApp, k: &Kernel, display_ok: bool, terminal: &Terminal) -> String {
     match app {
-        DesktopApp::Overview => aurora::pages::HOME.to_string(),
+        DesktopApp::Overview => aurora::pages::home(),
         DesktopApp::Browser => browser_html(k),
         DesktopApp::Terminal => {
             let blink = (TICKS.load(Ordering::Relaxed) / (TICK_HZ / 2).max(1)).is_multiple_of(2);
@@ -380,7 +373,7 @@ fn workspace_html(app: DesktopApp, k: &Kernel, display_ok: bool, terminal: &Term
         }
         DesktopApp::Files => files_html(k),
         DesktopApp::Monitor => live_html(k, display_ok),
-        DesktopApp::RenderLab => aurora::pages::FEATURES.to_string(),
+        DesktopApp::RenderLab => aurora::pages::features(),
         DesktopApp::Editor => kernel_app_page(
             "Editor",
             "The browser desktop runs the full editor. In the kernel, use the Terminal to read and write VFS files.",
@@ -401,10 +394,7 @@ fn workspace_html(app: DesktopApp, k: &Kernel, display_ok: bool, terminal: &Term
 }
 
 fn kernel_app_page(title: &str, body: &str) -> String {
-    format!(
-        "<!doctype html><html><head><title>{}</title><style>body {{ background:#0d1626; color:#e8efff; padding:12px 18px; }} h1 {{ color:#ffd479; }} a {{ color:#9ef0c1; }}</style></head><body><h1>{}</h1><p>{}</p><p><a href=\"about:home\">System overview</a></p></body></html>",
-        title, title, body
-    )
+    aurora::pages::app(title, title, body)
 }
 
 struct Ui {
@@ -899,6 +889,7 @@ pub extern "C" fn kmain() -> ! {
                         0
                     },
                     vfs_entries: kernel.os.vfs.count(),
+                    process_count: kernel.os.sched.procs.len(),
                 };
                 (html, status)
             };

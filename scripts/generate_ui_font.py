@@ -34,6 +34,10 @@ FACES = [
     ("SMALL", 11, 600, 14),
     ("BODY", 13, 500, 17),
     ("TITLE", 15, 650, 20),
+    ("DOC_SMALL", 12, 400, 16),
+    ("DOC", 15, 400, 21),
+    ("HEAD", 22, 400, 28),
+    ("DISPLAY", 60, 700, 62),
 ]
 
 
@@ -128,8 +132,8 @@ def main() -> int:
 //! pixels per byte, rows top to bottom. `offset` holds the byte start of every
 //! glyph; `advance`, `left`, and `top` are in pixels.
 //!
-//! Size 15 (`TITLE`), 13 (`BODY`), and 11 (`SMALL`) cover the shell text. The
-//! 8x8 font in `font.rs` still draws document and terminal content.
+//! Sizes 11-60 cover shell chrome, document text, headings, and the boot
+//! wordmark. The 8x8 font in `font.rs` draws only the Terminal.
 
 /// First code point in every atlas.
 pub const FIRST: u8 = {FIRST};

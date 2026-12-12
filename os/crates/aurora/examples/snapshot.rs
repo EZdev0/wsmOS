@@ -82,6 +82,13 @@ fn main() {
     save(&framebuffer, &format!("{prefix}-launcher.ppm"));
     session.key("Escape", None, false, false, false);
 
+    session.close_all();
+    session.open(DesktopApp::Docs);
+    for _ in 0..14 {
+        session.render(&mut framebuffer);
+    }
+    save(&framebuffer, &format!("{prefix}-docs.ppm"));
+
     let rect = session.wm.focused().expect("a window").rect;
     session.pointer_down(rect.x + 220, rect.y + 15);
     session.pointer_move(rect.x + 310, rect.y + 55);

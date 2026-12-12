@@ -68,7 +68,7 @@ passed in job 150631891971, step `Test the browser host input path`.
   128 unit + 19 integration tests, Clippy on three targets, the WebAssembly
   build, 41 Wasmtime checks, the committed-preview ABI check, and the
   21-check Chromium host test passed. The boot tap, Terminal, launcher,
-  reduced motion, and phone path ran in that job.
+  and phone path ran in that job.
 - Job `QEMU boot verification (direct ELF, GRUB ISO, forced fallback)`
   (150632269841): `success`, completed 12:34:52 UTC. The required
   `grub-mkrescue` image, 48 checks on the direct ELF, 48 on the ISO, the

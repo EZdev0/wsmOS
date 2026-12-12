@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import struct
 from pathlib import Path
 
 import wasmtime
@@ -28,13 +29,28 @@ def main() -> int:
 
     engine = wasmtime.Engine()
     module = wasmtime.Module.from_file(engine, str(wasm_path))
-    if module.imports:
-        raise SystemExit(f"unexpected host imports: {[item.module + '.' + item.name for item in module.imports]}")
+    imports = [item.module + "." + item.name for item in module.imports]
+    if imports != ["env.host_fetch"]:
+        raise SystemExit(f"unexpected host imports: {imports}")
+
+    requested: list[tuple[int, str]] = []
+    memory_holder: dict[str, object] = {}
+
+    def host_fetch(request_id: int, pointer: int, length: int) -> None:
+        memory = memory_holder["memory"]
+        url = bytes(memory.read(store, pointer, pointer + length)).decode("utf-8")
+        requested.append((request_id, url))
 
     store = wasmtime.Store(engine)
-    instance = wasmtime.Instance(store, module, [])
+    linker = wasmtime.Linker(engine)
+    fetch_type = wasmtime.FuncType(
+        [wasmtime.ValType.i32(), wasmtime.ValType.i32(), wasmtime.ValType.i32()], []
+    )
+    linker.define(store, "env", "host_fetch", wasmtime.Func(store, fetch_type, host_fetch))
+    instance = linker.instantiate(store, module)
     exports = instance.exports(store)
     memory = exports["memory"]
+    memory_holder["memory"] = memory
 
     def put(data: str | bytes) -> tuple[int, int]:
         encoded = data.encode("utf-8") if isinstance(data, str) else data
@@ -232,6 +248,49 @@ def main() -> int:
     call("fs_restore", saved_files or b"")
     restored = json.loads(result_text(exports["desktop_status_json"](store)))
     check("file restore reaches the editor buffer", restored["editorBytes"] == len("persisted-note"), str(restored["editorBytes"]))
+
+    # ------------------------------------------------------------- browser
+    exports["desktop_init"](store, 900, 600)
+    requested.clear()
+    call("desktop_browser_open", "site/index.html")
+    exports["desktop_tick"](store, 100)
+    check("the browser asks the host for a local page", requested[-1][1].endswith("site/index.html"), str(requested))
+    document_id = requested[-1][0]
+    html = (
+        "<html><head><link rel='stylesheet' href='style.css'></head><body>"
+        "<h1>Field Notes</h1><p>Rendered by the Rust engine.</p>"
+        "<img src='img/coast.bmp' width='120' height='60'></body></html>"
+    )
+    call("aurora_fetch_result", document_id, 1, html)
+    exports["desktop_tick"](store, 120)
+    resources = requested[1:]
+    check("the browser queues the external stylesheet", any(url.endswith("style.css") for _, url in resources), str(resources))
+    check("the browser queues the document image", any(url.endswith("coast.bmp") for _, url in resources), str(resources))
+
+    def tiny_bmp() -> bytes:
+        header = b"BM" + struct.pack("<IHHI", 54 + 16, 0, 0, 54)
+        dib = struct.pack("<IiiHHIIiiII", 40, 2, 2, 1, 24, 0, 16, 2835, 2835, 0, 0)
+        row = bytes((0, 0, 255, 0, 255, 0, 0, 0))
+        return header + dib + row + row
+
+    for request_id, url in resources:
+        if url.endswith("style.css"):
+            call("aurora_fetch_result", request_id, 1, "body{background:#f6f7f4} h1{font-size:28px} img{max-width:100%}")
+        elif url.endswith("coast.bmp"):
+            call("aurora_fetch_result", request_id, 1, tiny_bmp())
+    exports["desktop_tick"](store, 140)
+    browser = json.loads(result_text(exports["desktop_status_json"](store)))["browser"]
+    check("the browser settles after its resources", browser["phase"] == "idle", str(browser))
+    check("the external stylesheet reaches the page", browser["css"] == 1, str(browser))
+    check("the image decodes into the page", browser["images"] == 1, str(browser))
+
+    call("desktop_browser_open", "https://blocked.invalid/")
+    exports["desktop_tick"](store, 160)
+    failed_id = requested[-1][0]
+    call("aurora_fetch_result", failed_id, 0, "Failed to fetch (CORS, TLS, or offline)")
+    failed = json.loads(result_text(exports["desktop_status_json"](store)))["browser"]
+    check("a blocked fetch produces an error state", failed["phase"] == "error", str(failed))
+    check("the error state carries the reason", "CORS" in failed["error"], str(failed))
 
     print(f"\n{passed} Wasmtime smoke checks passed")
     return 0

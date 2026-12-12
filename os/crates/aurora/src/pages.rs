@@ -146,6 +146,54 @@ pub fn app(title: &str, heading: &str, body: &str) -> String {
     )
 }
 
+/// Browser start page. It links to the bundled local site first, so a real
+/// styled page works with no network, and names one remote page for the host
+/// fetch path.
+pub fn browser_start() -> String {
+    page(
+        "Horizon Browser",
+        r#"<div class="hero"><h1>Horizon Browser</h1><p>A real page renderer: HTML, CSS, images, history, and a host fetch path. No JavaScript runs.</p></div>
+<h2>Local site</h2>
+<div class="card"><p><a href="site/index.html">Tideglass Studio</a> - three linked pages, one shared stylesheet, images, a table, and a hover state.</p>
+<p><a href="site/page-two.html">Field Notes</a> - the readings table and a bulleted log.</p></div>
+<h2>Network</h2>
+<div class="card"><p><a href="https://example.com/">example.com</a> - a public page fetched by the browser host.</p>
+<p class="dim">Cross-origin pages load only when the server allows CORS. A blocked page shows a reason, never a blank window.</p></div>
+<h2>Address bar</h2>
+<div class="card"><p>Type an http or https address, or a local path such as <code>site/index.html</code>. Enter loads it. Ctrl+L returns to the address bar.</p></div>"#,
+    )
+}
+
+/// Honest failure page for a fetch that the host could not complete.
+pub fn browser_error(url: &str, reason: &str) -> String {
+    page(
+        "This page could not be loaded",
+        &format!(
+            "<h1>This page could not be loaded</h1>\
+             <div class=\"card\"><p><b>This page could not be loaded: {}</b></p><p class=\"dim\">{}</p></div>\
+             <p><a href=\"file:action/browser/retry\">Retry</a> &nbsp; <a href=\"file:action/browser/start\">Browser start page</a></p>\
+             <p class=\"dim\">The page was not shown because the host did not return a usable document. Check the address, the network, or the server's CORS policy.</p>",
+            html_escape(reason),
+            html_escape(url)
+        ),
+    )
+}
+
+fn html_escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for c in input.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 pub fn builtin(name: &str) -> Option<String> {
     let normalized = name.trim().to_ascii_lowercase();
     let normalized = normalized.strip_prefix("about:").unwrap_or(&normalized);

@@ -719,6 +719,17 @@ fn fix_legacy_color(c: &str) -> String {
 
 /// Compute the style of every node. Index = `NodeId`.
 pub fn compute_styles(doc: &Document, author: &[&Stylesheet]) -> Vec<ComputedStyle> {
+    compute_styles_with_hover(doc, author, None)
+}
+
+/// Compute styles with one element treated as hovered. A `:hover` rule can
+/// change any property in the cascade; callers re-layout after the pointer
+/// moves to a different link.
+pub fn compute_styles_with_hover(
+    doc: &Document,
+    author: &[&Stylesheet],
+    hovered: Option<NodeId>,
+) -> Vec<ComputedStyle> {
     let ua = Stylesheet::parse(UA_CSS);
     let mut sheets: Vec<&Stylesheet> = Vec::with_capacity(author.len() + 1);
     sheets.push(&ua);
@@ -747,7 +758,7 @@ pub fn compute_styles(doc: &Document, author: &[&Stylesheet]) -> Vec<ComputedSty
                     for (ri, rule) in sheet.rules.iter().enumerate() {
                         let mut best: Option<u32> = None;
                         for sel in &rule.selectors {
-                            if sel.matches(doc, id) {
+                            if sel.matches_with_hover(doc, id, hovered) {
                                 let sp = sel.specificity();
                                 best = Some(best.map_or(sp, |b| b.max(sp)));
                             }
@@ -860,6 +871,26 @@ mod tests {
             "p",
         );
         assert_eq!(s.color, 0x111111);
+    }
+
+    #[test]
+    fn hover_changes_colour_background_and_underline() {
+        let doc = Document::parse("<body style='margin:0'><a href=u>link</a></body>");
+        let link = doc.find_all("a")[0];
+        let sheet = Stylesheet::parse(
+            "a{color:#000000;background:#ffffff;text-decoration:none}\n\
+             a:hover{color:#ff0000;background:#eeeeee;text-decoration:underline}",
+        );
+        let normal = compute_styles(&doc, &[&sheet])[link];
+        let hovered = compute_styles_with_hover(&doc, &[&sheet], Some(link))[link];
+        let other = compute_styles_with_hover(&doc, &[&sheet], None)[link];
+        assert_eq!(normal.color, 0x000000);
+        assert_eq!(normal.bg, Some(0xffffff));
+        assert!(!normal.underline);
+        assert_eq!(hovered.color, 0xff0000);
+        assert_eq!(hovered.bg, Some(0xeeeeee));
+        assert!(hovered.underline);
+        assert_eq!(other.color, normal.color);
     }
 
     #[test]

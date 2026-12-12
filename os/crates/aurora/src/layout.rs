@@ -31,6 +31,23 @@ pub enum Item {
         bold: bool,
         italic: bool,
     },
+    Image {
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        /// Raw `src` the page stored with `Page::add_image`.
+        src: String,
+    },
+}
+
+/// Size of one decoded image, supplied to layout so an `<img>` can reserve the
+/// right box before it paints.
+#[derive(Debug, Clone)]
+pub struct ImageInfo {
+    pub src: String,
+    pub width: i32,
+    pub height: i32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,6 +58,8 @@ pub struct LinkRect {
     pub h: i32,
     /// Index into `Layout::hrefs`.
     pub href: usize,
+    /// Owning `<a>` element, used to apply `:hover` to the real node.
+    pub node: NodeId,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -61,6 +80,8 @@ struct Ts {
     underline: bool,
     strike: bool,
     lh: i32,
+    /// Background of the nearest inline element, painted behind its text.
+    bg: Option<u32>,
 }
 
 impl Ts {
@@ -118,25 +139,35 @@ fn ts_of(st: &ComputedStyle, ui: bool) -> Ts {
         underline: st.underline,
         strike: st.strike,
         lh: (st.font_size * st.lh_pct / 100).max(text_height + 4),
+        bg: st.bg,
     }
 }
 
 enum BoxKind {
+    /// A decoded bitmap; the string is the raw `src`.
     Image(String),
+    /// The alt-text frame used when no bitmap is available.
+    ImagePlaceholder(String),
     Button(String),
     Input(String),
     Check,
+}
+
+#[derive(Clone, Copy)]
+struct LinkTarget {
+    index: usize,
+    node: NodeId,
 }
 
 enum Atom {
     Word {
         text: String,
         ts: Ts,
-        href: Option<usize>,
+        href: Option<LinkTarget>,
     },
     Space {
         ts: Ts,
-        href: Option<usize>,
+        href: Option<LinkTarget>,
     },
     Break {
         ts: Ts,
@@ -146,7 +177,7 @@ enum Atom {
         w: i32,
         h: i32,
         ts: Ts,
-        href: Option<usize>,
+        href: Option<LinkTarget>,
     },
 }
 
@@ -163,7 +194,7 @@ struct Frag {
     lh: i32,
     kind: FragKind,
     ts: Ts,
-    href: Option<usize>,
+    href: Option<LinkTarget>,
 }
 
 #[derive(Clone, Copy)]
@@ -178,9 +209,12 @@ struct Ctx<'a> {
     out: Layout,
     cy: i32,
     pending: i32,
-    href: Option<usize>,
+    href: Option<LinkTarget>,
     /// Use the proportional UI faces for text. The Terminal sets this false.
     ui_font: bool,
+    images: &'a [ImageInfo],
+    /// Background of the inline element currently being collected.
+    inline_bg: Option<u32>,
     /// Column widths of the tables currently being laid out (innermost last).
     tables: Vec<Vec<i32>>,
 }
@@ -198,6 +232,18 @@ pub fn layout_document_with_font(
     viewport_w: i32,
     ui_font: bool,
 ) -> Layout {
+    layout_document_with_images(doc, styles, viewport_w, ui_font, &[])
+}
+
+/// Lay out with the decoded images the page can paint. The slice only carries
+/// dimensions; pixels stay in the page and are looked up by `src` at paint.
+pub fn layout_document_with_images(
+    doc: &Document,
+    styles: &[ComputedStyle],
+    viewport_w: i32,
+    ui_font: bool,
+    images: &[ImageInfo],
+) -> Layout {
     let mut cx = Ctx {
         doc,
         styles,
@@ -206,6 +252,8 @@ pub fn layout_document_with_font(
         pending: 0,
         href: None,
         ui_font,
+        images,
+        inline_bg: None,
         tables: Vec::new(),
     };
     cx.layout_children(0, 0, viewport_w.max(16));
@@ -355,16 +403,33 @@ impl<'a> Ctx<'a> {
                     run.push(Atom::Break { ts });
                     return;
                 }
+                // `<img>` is a replaced element even when CSS asks for
+                // `display:block`; the site stylesheet does exactly that.
+                if tag == "img" {
+                    if let Some(atom) = self.replaced(id, tag, &st, ts, w) {
+                        run.push(atom);
+                        return;
+                    }
+                }
                 if st.display == Display::Inline {
-                    if let Some(atom) = self.replaced(id, tag, &st, ts) {
+                    if let Some(atom) = self.replaced(id, tag, &st, ts, w) {
                         run.push(atom);
                         return;
                     }
                 }
                 let saved = self.href;
+                let saved_bg = self.inline_bg;
                 if tag == "a" {
                     if let Some(h) = doc.attr(id, "href") {
-                        self.href = Some(self.href_index(h));
+                        self.href = Some(LinkTarget {
+                            index: self.href_index(h),
+                            node: id,
+                        });
+                    }
+                }
+                if st.display == Display::Inline {
+                    if let Some(bg) = st.bg {
+                        self.inline_bg = Some(bg);
                     }
                 }
                 let block_like = st.display != Display::Inline || self.has_block_child(id);
@@ -383,31 +448,77 @@ impl<'a> Ctx<'a> {
                     }
                 }
                 self.href = saved;
+                self.inline_bg = saved_bg;
             }
             NodeKind::Document => {}
         }
     }
 
-    fn replaced(&mut self, id: NodeId, tag: &str, st: &ComputedStyle, ts: Ts) -> Option<Atom> {
+    fn replaced(
+        &mut self,
+        id: NodeId,
+        tag: &str,
+        st: &ComputedStyle,
+        ts: Ts,
+        avail: i32,
+    ) -> Option<Atom> {
         let doc = self.doc;
         let href = self.href;
         match tag {
             "img" => {
+                let src = doc.attr(id, "src").unwrap_or("").trim().to_string();
                 let alt = doc.attr(id, "alt").unwrap_or("").to_string();
                 let aw = parse_px(doc.attr(id, "width")).or(match st.width {
                     Length::Px(p) if p > 0 => Some(p),
+                    Length::Percent(p) => Some((avail * p / 100).max(1)),
                     _ => None,
                 });
                 let ah = parse_px(doc.attr(id, "height")).or(match st.height {
                     Length::Px(p) if p > 0 => Some(p),
                     _ => None,
                 });
+                if !src.is_empty() {
+                    if let Some(info) = self.images.iter().find(|info| info.src == src) {
+                        let iw = info.width.max(1);
+                        let ih = info.height.max(1);
+                        let (mut w, mut h) = match (aw, ah) {
+                            (Some(w), Some(h)) => (w, h),
+                            (Some(w), None) => (w, (w * ih / iw).max(1)),
+                            (None, Some(h)) => ((h * iw / ih).max(1), h),
+                            (None, None) => (iw, ih),
+                        };
+                        // `max-width:100%` and the content width cap preserve
+                        // the aspect ratio instead of stretching the bitmap.
+                        let max_w = match st.max_width {
+                            Length::Px(p) => Some(p.max(0)),
+                            Length::Percent(p) => Some((avail * p / 100).max(0)),
+                            Length::Auto => None,
+                        };
+                        if let Some(limit) = max_w {
+                            if limit > 0 && w > limit {
+                                w = limit;
+                                h = (w * ih / iw).max(1);
+                            }
+                        }
+                        if avail > 0 && w > avail {
+                            w = avail;
+                            h = (w * ih / iw).max(1);
+                        }
+                        return Some(Atom::Box {
+                            kind: BoxKind::Image(src),
+                            w: w.clamp(1, 4000),
+                            h: h.clamp(1, 4000),
+                            ts,
+                            href,
+                        });
+                    }
+                }
                 let dw = if alt.is_empty() {
                     48
                 } else {
                     (alt.chars().count() as i32 * 8 + 8).min(320)
                 };
-                let w = aw.unwrap_or(dw).min(4000);
+                let w = aw.unwrap_or(dw).min(4000).min(avail.max(1));
                 let h = ah
                     .unwrap_or(if aw.is_some() {
                         (w * 3 / 4).max(16)
@@ -416,7 +527,7 @@ impl<'a> Ctx<'a> {
                     })
                     .min(4000);
                 Some(Atom::Box {
-                    kind: BoxKind::Image(alt),
+                    kind: BoxKind::ImagePlaceholder(alt),
                     w,
                     h,
                     ts,
@@ -485,7 +596,8 @@ impl<'a> Ctx<'a> {
     }
 
     fn text_atoms(&mut self, text: &str, st: &ComputedStyle, run: &mut Vec<Atom>) {
-        let ts = ts_of(st, self.ui_font);
+        let mut ts = ts_of(st, self.ui_font);
+        ts.bg = ts.bg.or(self.inline_bg);
         let href = self.href;
         if st.pre {
             let text = text.strip_suffix('\n').unwrap_or(text);
@@ -765,7 +877,17 @@ impl<'a> Ctx<'a> {
                     y: top,
                     w: f.w,
                     h: lh,
-                    href: h,
+                    href: h.index,
+                    node: h.node,
+                });
+            }
+            if let Some(bg) = f.ts.bg {
+                self.out.items.push(Item::Rect {
+                    x: fx,
+                    y: ybox,
+                    w: f.w,
+                    h: fh,
+                    color: bg,
                 });
             }
             let th = f.ts.text_height();
@@ -835,7 +957,10 @@ impl<'a> Ctx<'a> {
 
     fn draw_box(&mut self, x: i32, y: i32, w: i32, h: i32, kind: BoxKind, ts: &Ts) {
         match kind {
-            BoxKind::Image(alt) => {
+            BoxKind::Image(src) => {
+                self.out.items.push(Item::Image { x, y, w, h, src });
+            }
+            BoxKind::ImagePlaceholder(alt) => {
                 self.frame(x, y, w, h, 0xEEEEEE, 0x999999);
                 if h >= 12 {
                     let t = clip_to_width(DOC_SMALL_KIND, &alt, (w - 8).max(0));

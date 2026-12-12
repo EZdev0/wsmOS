@@ -12,12 +12,13 @@
 use crate::apps;
 use crate::browser::Page;
 use crate::desktop::{
-    content_rect, DesktopApp, DesktopRenderer, DesktopStatus, Rect, Session, Shell, ShellPhase,
-    WindowView,
+    content_rect, BrowserChrome, DesktopApp, DesktopRenderer, DesktopStatus, GhostView, Rect,
+    Session, Shell, ShellPhase, ToastView, WindowView,
 };
 use crate::raster::Framebuffer;
 use crate::shell::Os;
 use crate::terminal::Terminal;
+use crate::url::Url;
 use crate::wm::{WindowManager, MIN_HEIGHT, MIN_WIDTH};
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -26,8 +27,17 @@ use alloc::vec::Vec;
 const EDITOR_PATH: &str = "/home/user/notes.txt";
 const EDITOR_LIMIT: usize = 4000;
 const ENTER_MS: u32 = 260;
-const WINDOW_MS: u32 = 170;
-const LAUNCHER_MS: u32 = 140;
+const WINDOW_MS: u32 = 180;
+const LAUNCHER_MS: u32 = 170;
+const CLOSE_MS: u32 = 160;
+const MINIMIZE_MS: u32 = 180;
+const MAXIMIZE_MS: u32 = 170;
+const FOCUS_MS: u32 = 160;
+const HOVER_MS: u32 = 120;
+const TOAST_IN_MS: u32 = 180;
+const TOAST_HOLD_MS: u32 = 1400;
+const TOAST_OUT_MS: u32 = 200;
+const CARET_MS: u32 = 530;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DragMode {
@@ -128,6 +138,51 @@ impl Calculator {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BrowserPhase {
+    Idle,
+    Loading,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResourceKind {
+    Document,
+    Stylesheet,
+    Image,
+}
+
+struct BrowserResource {
+    id: u32,
+    kind: ResourceKind,
+    url: String,
+    /// Raw `src` from the document, used to match a decoded image.
+    source: String,
+    sent: bool,
+}
+
+/// A window that is closing or minimising. The manager removes it at once;
+/// the shell keeps this card for the duration so the motion stays visible.
+struct Ghost {
+    label: String,
+    from: Rect,
+    to: Rect,
+    started: u32,
+    duration: u32,
+}
+
+struct MaximizeAnim {
+    id: u32,
+    from: Rect,
+    to: Rect,
+    started: u32,
+}
+
+struct Toast {
+    text: String,
+    started: u32,
+}
+
 pub struct DesktopSession {
     pub os: Os,
     pub wm: WindowManager,
@@ -139,6 +194,20 @@ pub struct DesktopSession {
     editor_status: String,
     calc: Calculator,
     browser_url: String,
+    browser_input: String,
+    browser_focus: bool,
+    browser_phase: BrowserPhase,
+    browser_loading_start: u32,
+    browser_reason: Option<String>,
+    browser_html: Option<String>,
+    browser_css: Vec<(String, String)>,
+    browser_images: Vec<(String, Vec<u8>)>,
+    browser_resources: Vec<BrowserResource>,
+    browser_next_id: u32,
+    browser_history: Vec<String>,
+    browser_pos: usize,
+    browser_rev: u32,
+    browser_built_rev: u32,
     docs_page: Option<usize>,
     files_preview: Option<(String, String)>,
     pages: [Option<Page>; 10],
@@ -155,8 +224,16 @@ pub struct DesktopSession {
     enter_started: Option<u32>,
     launcher_started: Option<u32>,
     hover: Option<usize>,
+    hover_started: Option<u32>,
     menu_hover: Option<usize>,
     open_times: Vec<(u32, u32)>,
+    focus_times: Vec<(u32, u32)>,
+    ghosts: Vec<Ghost>,
+    maximize_anims: Vec<MaximizeAnim>,
+    launcher_closing: bool,
+    launcher_close_started: Option<u32>,
+    toast: Option<Toast>,
+    terminal_caret: bool,
     ready: bool,
 }
 
@@ -190,7 +267,21 @@ impl DesktopSession {
             editor,
             editor_status: String::new(),
             calc: Calculator::default(),
-            browser_url: String::from("about:home"),
+            browser_url: String::from("aurora://start"),
+            browser_input: String::from("aurora://start"),
+            browser_focus: false,
+            browser_phase: BrowserPhase::Idle,
+            browser_loading_start: 0,
+            browser_reason: None,
+            browser_html: None,
+            browser_css: Vec::new(),
+            browser_images: Vec::new(),
+            browser_resources: Vec::new(),
+            browser_next_id: 1,
+            browser_history: alloc::vec![String::from("aurora://start")],
+            browser_pos: 0,
+            browser_rev: 0,
+            browser_built_rev: 0,
             docs_page: None,
             files_preview: None,
             pages: core::array::from_fn(|_| None),
@@ -207,8 +298,16 @@ impl DesktopSession {
             enter_started: None,
             launcher_started: None,
             hover: None,
+            hover_started: None,
             menu_hover: None,
             open_times: Vec::new(),
+            focus_times: Vec::new(),
+            ghosts: Vec::new(),
+            maximize_anims: Vec::new(),
+            launcher_closing: false,
+            launcher_close_started: None,
+            toast: None,
+            terminal_caret: true,
             // Every subsystem above is constructed before this value exists,
             // so the boot screen's ready state is structural, not a timer.
             ready: true,
@@ -288,10 +387,25 @@ impl DesktopSession {
         if !self.os.theme.motion {
             return 100;
         }
+        if self.launcher_closing {
+            let elapsed = self
+                .launcher_close_started
+                .map(|start| self.clock_ms().saturating_sub(start))
+                .unwrap_or(LAUNCHER_MS);
+            let gone = Self::percent(elapsed, LAUNCHER_MS);
+            return 100 - gone;
+        }
         match self.launcher_started {
-            Some(start) => Self::percent(self.clock_ms().saturating_sub(start), LAUNCHER_MS),
+            Some(start) => {
+                let raw = Self::percent(self.clock_ms().saturating_sub(start), LAUNCHER_MS);
+                (DesktopRenderer::ease_out(raw) * 100 / 100) as u8
+            }
             None => 100,
         }
+    }
+
+    fn launcher_open(&self) -> bool {
+        self.launcher && !self.launcher_closing
     }
 
     fn window_progress(&self, id: u32) -> u8 {
@@ -317,6 +431,12 @@ impl DesktopSession {
         if self.launcher && self.launcher_progress() < 100 {
             return true;
         }
+        if self.hover_progress() > 0 && self.hover_progress() < 100 {
+            return true;
+        }
+        if !self.ghosts.is_empty() || !self.maximize_anims.is_empty() || self.toast.is_some() {
+            return true;
+        }
         self.wm
             .windows()
             .iter()
@@ -324,11 +444,149 @@ impl DesktopSession {
     }
 
     fn set_launcher(&mut self, open: bool) {
-        self.launcher = open;
-        self.launcher_started = if open { Some(self.clock_ms()) } else { None };
+        if open {
+            if self.launcher_open() {
+                return;
+            }
+            self.launcher = true;
+            self.launcher_closing = false;
+            self.launcher_close_started = None;
+            self.launcher_started = Some(self.clock_ms());
+        } else if self.launcher {
+            if !self.os.theme.motion {
+                self.launcher = false;
+                self.launcher_closing = false;
+                self.launcher_started = None;
+            } else if !self.launcher_closing {
+                self.launcher_closing = true;
+                self.launcher_close_started = Some(self.clock_ms());
+            }
+        }
         self.hover = None;
         self.menu_hover = None;
         self.dirty = true;
+    }
+
+    fn toast(&mut self, text: &str) {
+        if !self.os.theme.motion {
+            return;
+        }
+        self.toast = Some(Toast {
+            text: text.to_string(),
+            started: self.clock_ms(),
+        });
+        self.dirty = true;
+    }
+
+    fn hover_progress(&self) -> u8 {
+        if !self.os.theme.motion || self.hover.is_none() {
+            return if self.hover.is_some() { 100 } else { 0 };
+        }
+        match self.hover_started {
+            Some(start) => Self::percent(self.clock_ms().saturating_sub(start), HOVER_MS),
+            None => 100,
+        }
+    }
+
+    fn focus_progress(&self, id: u32) -> u8 {
+        if !self.os.theme.motion {
+            return 100;
+        }
+        match self.focus_times.iter().find(|(window, _)| *window == id) {
+            Some((_, start)) => Self::percent(self.clock_ms().saturating_sub(*start), FOCUS_MS),
+            None => 100,
+        }
+    }
+
+    fn visual_rect(&self, id: u32, rect: Rect) -> Rect {
+        if !self.os.theme.motion {
+            return rect;
+        }
+        let Some(anim) = self
+            .maximize_anims
+            .iter()
+            .find(|anim| anim.id == id && anim.started > 0)
+        else {
+            return rect;
+        };
+        let p = DesktopRenderer::ease_out(Self::percent(
+            self.clock_ms().saturating_sub(anim.started),
+            MAXIMIZE_MS,
+        ))
+        .clamp(0, 100);
+        Rect::new(
+            anim.from.x + (anim.to.x - anim.from.x) * p / 100,
+            anim.from.y + (anim.to.y - anim.from.y) * p / 100,
+            anim.from.width + (anim.to.width - anim.from.width) * p / 100,
+            anim.from.height + (anim.to.height - anim.from.height) * p / 100,
+        )
+    }
+
+    fn toast_view(&self) -> Option<ToastView<'_>> {
+        let toast = self.toast.as_ref()?;
+        let elapsed = self.clock_ms().saturating_sub(toast.started);
+        let total = TOAST_IN_MS + TOAST_HOLD_MS + TOAST_OUT_MS;
+        if elapsed >= total {
+            return None;
+        }
+        let enter = if elapsed < TOAST_IN_MS {
+            DesktopRenderer::ease_out(Self::percent(elapsed, TOAST_IN_MS))
+        } else {
+            100
+        };
+        let out = if elapsed > TOAST_IN_MS + TOAST_HOLD_MS {
+            Self::percent(elapsed - TOAST_IN_MS - TOAST_HOLD_MS, TOAST_OUT_MS)
+        } else {
+            0
+        };
+        Some(ToastView {
+            text: &toast.text,
+            enter: enter as u8,
+            out,
+        })
+    }
+
+    fn push_ghost(&mut self, id: u32, to: Rect, duration: u32) {
+        if !self.os.theme.motion {
+            return;
+        }
+        let Some(window) = self.wm.windows().iter().find(|window| window.id == id) else {
+            return;
+        };
+        self.ghosts.push(Ghost {
+            label: window.app.title().to_string(),
+            from: window.rect,
+            to,
+            started: self.clock_ms(),
+            duration,
+        });
+    }
+
+    fn prune_ghosts(&mut self) {
+        let now = self.clock_ms();
+        self.ghosts
+            .retain(|ghost| now.saturating_sub(ghost.started) < ghost.duration);
+    }
+
+    fn ghost_views(&self) -> Vec<GhostView<'_>> {
+        let now = self.clock_ms();
+        self.ghosts
+            .iter()
+            .map(|ghost| {
+                let raw = Self::percent(now.saturating_sub(ghost.started), ghost.duration);
+                let p = DesktopRenderer::ease_out(raw);
+                GhostView {
+                    label: &ghost.label,
+                    rect: Rect::new(
+                        ghost.from.x + (ghost.to.x - ghost.from.x) * p / 100,
+                        ghost.from.y + (ghost.to.y - ghost.from.y) * p / 100,
+                        ghost.from.width + (ghost.to.width - ghost.from.width) * p / 100,
+                        ghost.from.height + (ghost.to.height - ghost.from.height) * p / 100,
+                    ),
+                    alpha: (255 * (100 - raw as i32) / 100).clamp(0, 255) as u8,
+                }
+            })
+            .collect()
     }
 
     fn restart_window_animation(&mut self, id: u32) {
@@ -339,6 +597,83 @@ impl DesktopSession {
 
     fn forget_window(&mut self, id: u32) {
         self.open_times.retain(|(window, _)| *window != id);
+        self.focus_times.retain(|(window, _)| *window != id);
+        self.maximize_anims.retain(|anim| anim.id != id);
+    }
+
+    fn close_window(&mut self, id: u32) {
+        let target = self
+            .wm
+            .windows()
+            .iter()
+            .find(|window| window.id == id)
+            .map(|window| {
+                Rect::new(
+                    window.rect.x + window.rect.width / 2 - 34,
+                    window.rect.y + window.rect.height / 2 - 24,
+                    68,
+                    48,
+                )
+            });
+        if let Some(target) = target {
+            self.push_ghost(id, target, CLOSE_MS);
+        }
+        self.wm.close(id);
+        self.forget_window(id);
+        self.dirty = true;
+    }
+
+    fn minimize_window(&mut self, id: u32) {
+        let target = self
+            .wm
+            .windows()
+            .iter()
+            .find(|window| window.id == id)
+            .and_then(|window| {
+                let index = DesktopApp::DOCK.iter().position(|app| *app == window.app)?;
+                let slot = DesktopRenderer::dock_slot_rect(index, self.size.0, self.size.1);
+                Some(Rect::new(
+                    slot.x + (slot.width - 42) / 2,
+                    slot.y + 8,
+                    42,
+                    42,
+                ))
+            });
+        if let Some(target) = target {
+            self.push_ghost(id, target, MINIMIZE_MS);
+        }
+        self.wm.minimize(id);
+        self.dirty = true;
+    }
+
+    fn toggle_maximize(&mut self, id: u32) {
+        let before = self
+            .wm
+            .windows()
+            .iter()
+            .find(|window| window.id == id)
+            .map(|window| window.rect);
+        if !self.wm.toggle_maximize(id) {
+            return;
+        }
+        let after = self
+            .wm
+            .windows()
+            .iter()
+            .find(|window| window.id == id)
+            .map(|window| window.rect);
+        if let (Some(from), Some(to)) = (before, after) {
+            if self.os.theme.motion {
+                self.maximize_anims.retain(|anim| anim.id != id);
+                self.maximize_anims.push(MaximizeAnim {
+                    id,
+                    from,
+                    to,
+                    started: self.clock_ms(),
+                });
+            }
+        }
+        self.dirty = true;
     }
 
     pub fn resize(&mut self, width: i32, height: i32) {
@@ -379,16 +714,338 @@ impl DesktopSession {
         if !self.open_times.iter().any(|(window, _)| *window == id) {
             let now = self.clock_ms();
             self.open_times.push((id, now));
+            self.focus_times.retain(|(window, _)| *window != id);
+            self.focus_times.push((id, now));
         }
         if app == DesktopApp::Docs {
             self.docs_page = None;
+        }
+        if app == DesktopApp::Browser {
+            self.browser_focus = false;
+            self.browser_input = self.browser_url.clone();
         }
         self.scroll = 0;
         self.dirty = true;
     }
 
+    // --------------------------------------------------------------- browser
+
+    /// Address the browser would show when it is not being edited.
+    pub fn browser_address(&self) -> &str {
+        &self.browser_url
+    }
+
+    pub fn browser_error_reason(&self) -> Option<&str> {
+        self.browser_reason.as_deref()
+    }
+
+    fn browser_loading(&self) -> bool {
+        self.browser_phase == BrowserPhase::Loading
+    }
+
+    fn browser_progress(&self) -> u8 {
+        if !self.browser_loading() {
+            return 100;
+        }
+        // A bounded visual indicator, not a progress claim: it eases toward
+        // 92 percent while the host fetch is outstanding.
+        let elapsed = self.clock_ms().saturating_sub(self.browser_loading_start);
+        (elapsed.min(1500) * 92 / 1500) as u8
+    }
+
+    fn browser_caret(&self) -> bool {
+        if !self.browser_focus {
+            return false;
+        }
+        if !self.os.theme.motion {
+            return true;
+        }
+        (self.clock_ms() / 530).is_multiple_of(2)
+    }
+
+    fn browser_can_back(&self) -> bool {
+        self.browser_pos > 0
+    }
+
+    fn browser_can_forward(&self) -> bool {
+        self.browser_pos + 1 < self.browser_history.len()
+    }
+
+    fn browser_document(&self) -> (String, String) {
+        if self.browser_phase == BrowserPhase::Error {
+            return (
+                self.browser_url.clone(),
+                crate::pages::browser_error(
+                    &self.browser_url,
+                    self.browser_reason
+                        .as_deref()
+                        .unwrap_or("unknown host error"),
+                ),
+            );
+        }
+        match &self.browser_html {
+            Some(html) => (self.browser_url.clone(), html.clone()),
+            None => {
+                if self.browser_url.starts_with("about:")
+                    || self.browser_url.starts_with("aurora://")
+                {
+                    if let Some(html) = crate::pages::builtin(&self.browser_url) {
+                        return (self.browser_url.clone(), html);
+                    }
+                }
+                (
+                    String::from("aurora://start"),
+                    crate::pages::browser_start(),
+                )
+            }
+        }
+    }
+
+    fn browser_set_start(&mut self) {
+        self.browser_url = String::from("aurora://start");
+        self.browser_input = self.browser_url.clone();
+        self.browser_phase = BrowserPhase::Idle;
+        self.browser_reason = None;
+        self.browser_html = None;
+        self.browser_css.clear();
+        self.browser_images.clear();
+        self.browser_resources.clear();
+        self.browser_rev = self.browser_rev.wrapping_add(1);
+        self.dirty = true;
+    }
+
+    /// Load an address or a link. Network fetches leave the core as requests
+    /// for the host; the bare-metal kernel keeps its built-in pages.
+    pub fn browser_open(&mut self, raw: &str) {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            self.browser_set_start();
+            return;
+        }
+        let address = normalize_address(trimmed);
+        self.browser_input = address.clone();
+        self.browser_focus = false;
+        self.browser_url = address.clone();
+        self.browser_reason = None;
+        self.browser_css.clear();
+        self.browser_images.clear();
+        self.browser_resources.clear();
+        self.scroll = 0;
+        if address.starts_with("about:") || address.starts_with("aurora://") {
+            self.browser_phase = BrowserPhase::Idle;
+            self.browser_html = None;
+            self.browser_rev = self.browser_rev.wrapping_add(1);
+            self.dirty = true;
+            return;
+        }
+        if !is_fetchable(&address) {
+            self.browser_phase = BrowserPhase::Error;
+            self.browser_html = None;
+            self.browser_reason = Some(String::from(
+                "Unsupported address. Use http://, https://, or a local .html path.",
+            ));
+            self.browser_rev = self.browser_rev.wrapping_add(1);
+            self.dirty = true;
+            return;
+        }
+        self.browser_phase = BrowserPhase::Loading;
+        self.browser_loading_start = self.clock_ms();
+        self.browser_html = None;
+        self.browser_history.truncate(self.browser_pos + 1);
+        if self.browser_history.last().map(String::as_str) != Some(address.as_str()) {
+            self.browser_history.push(address.clone());
+            self.browser_pos = self.browser_history.len() - 1;
+        }
+        self.browser_queue(ResourceKind::Document, address, String::new());
+        self.browser_rev = self.browser_rev.wrapping_add(1);
+        self.dirty = true;
+    }
+
+    fn browser_follow(&mut self, href: &str) {
+        if href.starts_with('#') {
+            return;
+        }
+        let target = resolve_resource(&self.browser_url, href);
+        self.browser_open(&target);
+    }
+
+    fn browser_queue(&mut self, kind: ResourceKind, url: String, source: String) {
+        self.browser_resources.push(BrowserResource {
+            id: self.browser_next_id,
+            kind,
+            url,
+            source,
+            sent: false,
+        });
+        self.browser_next_id = self.browser_next_id.wrapping_add(1).max(1);
+    }
+
+    fn browser_settle(&mut self) {
+        if self.browser_resources.is_empty() && self.browser_phase == BrowserPhase::Loading {
+            self.browser_phase = BrowserPhase::Idle;
+            self.browser_rev = self.browser_rev.wrapping_add(1);
+        }
+        self.dirty = true;
+    }
+
+    /// Called by the host adapter on every tick. It marks each request as sent
+    /// so a failed host call cannot spin the queue.
+    pub fn take_fetch_requests(&mut self) -> Vec<(u32, String)> {
+        let mut out = Vec::new();
+        for resource in &mut self.browser_resources {
+            if !resource.sent {
+                resource.sent = true;
+                out.push((resource.id, resource.url.clone()));
+            }
+        }
+        out
+    }
+
+    pub fn browser_fetch_result(&mut self, id: u32, ok: bool, data: &[u8]) {
+        let Some(index) = self.browser_resources.iter().position(|r| r.id == id) else {
+            return;
+        };
+        let resource = self.browser_resources.remove(index);
+        let text = String::from_utf8_lossy(data).into_owned();
+        if !ok {
+            let reason = if text.trim().is_empty() {
+                String::from("The host could not fetch this address.")
+            } else {
+                text.trim().to_string()
+            };
+            if resource.kind == ResourceKind::Document {
+                self.browser_phase = BrowserPhase::Error;
+                self.browser_html = None;
+                self.browser_reason = Some(reason);
+                self.browser_resources.clear();
+                self.browser_rev = self.browser_rev.wrapping_add(1);
+            }
+            self.dirty = true;
+            return;
+        }
+        match resource.kind {
+            ResourceKind::Document => {
+                self.browser_html = Some(strip_scripts(&text));
+                self.browser_phase = BrowserPhase::Loading;
+                let page = Page::new(&resource.url, &strip_scripts(&text));
+                for url in &page.stylesheet_urls {
+                    let url = resolve_resource(&resource.url, url);
+                    if !self.browser_css.iter().any(|(known, _)| known == &url) {
+                        self.browser_queue(ResourceKind::Stylesheet, url, String::new());
+                    }
+                }
+                for src in page.image_sources() {
+                    let url = resolve_resource(&resource.url, &src);
+                    if !self.browser_images.iter().any(|(known, _)| known == &src) {
+                        self.browser_queue(ResourceKind::Image, url, src);
+                    }
+                }
+                self.browser_rev = self.browser_rev.wrapping_add(1);
+                self.browser_settle();
+            }
+            ResourceKind::Stylesheet => {
+                self.browser_css.push((resource.url, text));
+                self.browser_rev = self.browser_rev.wrapping_add(1);
+                self.browser_settle();
+            }
+            ResourceKind::Image => {
+                self.browser_images.push((resource.source, data.to_vec()));
+                self.browser_rev = self.browser_rev.wrapping_add(1);
+                self.browser_settle();
+            }
+        }
+    }
+
+    fn browser_back(&mut self) {
+        if !self.browser_can_back() {
+            return;
+        }
+        self.browser_pos -= 1;
+        let url = self.browser_history[self.browser_pos].clone();
+        self.browser_reopen(&url);
+    }
+
+    fn browser_forward(&mut self) {
+        if !self.browser_can_forward() {
+            return;
+        }
+        self.browser_pos += 1;
+        let url = self.browser_history[self.browser_pos].clone();
+        self.browser_reopen(&url);
+    }
+
+    fn browser_reopen(&mut self, url: &str) {
+        // Back, forward, and reload keep the existing history. `browser_open`
+        // truncates and appends for a new navigation, so restore the stack
+        // after it has prepared the loading state.
+        let history = self.browser_history.clone();
+        let keep = self.browser_pos;
+        self.browser_open(url);
+        self.browser_history = history;
+        self.browser_pos = keep.min(self.browser_history.len().saturating_sub(1));
+    }
+
+    fn browser_reload(&mut self) {
+        let url = self.browser_url.clone();
+        self.browser_reopen(&url);
+    }
+
+    fn browser_key(&mut self, key_name: &str, ch: Option<char>, ctrl: bool) -> bool {
+        if ctrl && key_name.eq_ignore_ascii_case("l") {
+            self.browser_focus = true;
+            self.browser_input = self.browser_url.clone();
+            self.dirty = true;
+            return true;
+        }
+        if ctrl && key_name.eq_ignore_ascii_case("r") {
+            self.browser_reload();
+            return true;
+        }
+        if self.browser_focus {
+            match key_name {
+                "Enter" => {
+                    let input = self.browser_input.clone();
+                    self.browser_open(&input);
+                }
+                "Escape" => {
+                    self.browser_focus = false;
+                    self.browser_input = self.browser_url.clone();
+                    self.dirty = true;
+                }
+                "Backspace" => {
+                    self.browser_input.pop();
+                    self.dirty = true;
+                }
+                _ => {
+                    if let Some(c) = ch {
+                        if !c.is_control() && self.browser_input.chars().count() < 300 {
+                            self.browser_input.push(c);
+                            self.dirty = true;
+                        }
+                    }
+                }
+            }
+            return true;
+        }
+        match key_name {
+            "ArrowUp" => self.scroll = self.scroll.saturating_sub(32),
+            "ArrowDown" => self.scroll = self.scroll.saturating_add(32),
+            "PageUp" => self.scroll = self.scroll.saturating_sub(280),
+            "PageDown" => self.scroll = self.scroll.saturating_add(280),
+            "Home" => self.scroll = 0,
+            "End" => self.scroll = i32::MAX,
+            _ => return false,
+        }
+        self.dirty = true;
+        true
+    }
+
     pub fn focus(&mut self, id: u32) -> bool {
         let changed = self.wm.focus(id);
+        if changed {
+            self.focus_times.retain(|(window, _)| *window != id);
+            self.focus_times.push((id, self.clock_ms()));
+        }
         self.dirty |= changed;
         changed
     }
@@ -410,7 +1067,7 @@ impl DesktopSession {
             return true;
         }
         self.dirty = true;
-        if self.launcher {
+        if self.launcher_open() {
             return self.launcher_click(x, y);
         }
 
@@ -447,7 +1104,7 @@ impl DesktopSession {
                 .map(|w| w.z)
                 .unwrap_or(0)
         });
-        for (id, rect, _app) in windows.into_iter().rev() {
+        for (id, rect, app) in windows.into_iter().rev() {
             if !rect.contains(x, y) {
                 continue;
             }
@@ -457,16 +1114,15 @@ impl DesktopSession {
                 return true;
             }
             if DesktopRenderer::close_rect(rect).contains(x, y) {
-                self.wm.close(id);
-                self.forget_window(id);
+                self.close_window(id);
                 return true;
             }
             if DesktopRenderer::minimize_rect(rect).contains(x, y) {
-                self.wm.minimize(id);
+                self.minimize_window(id);
                 return true;
             }
             if DesktopRenderer::maximize_rect(rect).contains(x, y) {
-                self.wm.toggle_maximize(id);
+                self.toggle_maximize(id);
                 self.scroll = 0;
                 return true;
             }
@@ -488,7 +1144,32 @@ impl DesktopSession {
                 });
                 return true;
             }
-            let content = content_rect(rect);
+            if app == DesktopApp::Browser {
+                let bar = DesktopRenderer::browser_bar_rect(rect);
+                if bar.contains(x, y) {
+                    if DesktopRenderer::browser_back_rect(rect).contains(x, y) {
+                        self.browser_back();
+                    } else if DesktopRenderer::browser_forward_rect(rect).contains(x, y) {
+                        self.browser_forward();
+                    } else if DesktopRenderer::browser_reload_rect(rect).contains(x, y) {
+                        self.browser_reload();
+                    } else if DesktopRenderer::browser_address_rect(rect).contains(x, y) {
+                        self.browser_focus = true;
+                        self.browser_input = self.browser_url.clone();
+                        self.dirty = true;
+                    } else if DesktopRenderer::browser_go_rect(rect).contains(x, y) {
+                        let input = self.browser_input.clone();
+                        self.browser_open(&input);
+                    }
+                    return true;
+                }
+                self.browser_focus = false;
+            }
+            let content = if app == DesktopApp::Browser {
+                DesktopRenderer::browser_content_rect(rect)
+            } else {
+                content_rect(rect)
+            };
             if content.contains(x, y) {
                 self.click_content(x - content.x, y - content.y + self.scroll);
                 return true;
@@ -521,9 +1202,9 @@ impl DesktopSession {
         match found {
             Some((id, minimized)) => {
                 if !minimized && focused == Some(id) {
-                    self.wm.minimize(id);
+                    self.minimize_window(id);
                 } else {
-                    self.wm.focus(id);
+                    self.focus(id);
                     if minimized {
                         self.restart_window_animation(id);
                     }
@@ -535,7 +1216,7 @@ impl DesktopSession {
     }
 
     pub fn pointer_move(&mut self, x: i32, y: i32) -> bool {
-        if self.launcher {
+        if self.launcher_open() {
             let results = apps::launch_filter(&self.query);
             let hover = results.iter().enumerate().find_map(|(index, _)| {
                 let card = DesktopRenderer::launcher_row_rect(
@@ -554,6 +1235,21 @@ impl DesktopSession {
             return true;
         }
         let Some(drag) = self.drag else {
+            if self.wm.focused_app() == Some(DesktopApp::Browser) {
+                if let Some(rect) = self.wm.focused().map(|window| window.rect) {
+                    let content = DesktopRenderer::browser_content_rect(rect);
+                    if content.contains(x, y) {
+                        let slot = app_slot(DesktopApp::Browser);
+                        if let Some(page) = self.pages[slot].as_mut() {
+                            if page.set_hover(x - content.x, y - content.y + self.scroll) {
+                                page.relayout(content.width);
+                                self.dirty = true;
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
             let hover = DesktopApp::DOCK.iter().enumerate().find_map(|(index, _)| {
                 DesktopRenderer::dock_slot_rect(index, self.size.0, self.size.1)
                     .contains(x, y)
@@ -563,6 +1259,7 @@ impl DesktopSession {
                 return false;
             }
             self.hover = hover;
+            self.hover_started = Some(self.clock_ms());
             self.dirty = true;
             return true;
         };
@@ -622,7 +1319,11 @@ impl DesktopSession {
         let Some(page) = self.pages[app_slot(window.app)].as_ref() else {
             return 0;
         };
-        let content = content_rect(window.rect);
+        let content = if window.app == DesktopApp::Browser {
+            DesktopRenderer::browser_content_rect(window.rect)
+        } else {
+            content_rect(window.rect)
+        };
         (page.content_height() - content.height).max(0)
     }
 
@@ -663,6 +1364,10 @@ impl DesktopSession {
     fn handle_href(&mut self, href: &str, app: DesktopApp) {
         if let Some(rest) = href.strip_prefix("file:action/") {
             self.action(rest);
+            return;
+        }
+        if app == DesktopApp::Browser {
+            self.browser_follow(href);
             return;
         }
         if href.starts_with("about:") {
@@ -735,9 +1440,10 @@ impl DesktopSession {
             self.dirty = true;
             return;
         }
-        if let Some(key) = action.strip_prefix("browser/") {
-            self.browser_url = key.to_string();
-            self.dirty = true;
+        match action {
+            "browser/retry" => self.browser_reload(),
+            "browser/start" => self.browser_set_start(),
+            _ => {}
         }
     }
 
@@ -765,7 +1471,8 @@ impl DesktopSession {
             return true;
         }
         if ctrl && key_name.eq_ignore_ascii_case("k") {
-            self.set_launcher(!self.launcher);
+            let open = !self.launcher_open();
+            self.set_launcher(open);
             self.query.clear();
             return true;
         }
@@ -776,27 +1483,30 @@ impl DesktopSession {
                     return true;
                 }
                 "m" => {
-                    self.wm.minimize_focused();
+                    if let Some(id) = self.wm.focused_id() {
+                        self.minimize_window(id);
+                    }
                     self.dirty = true;
                     return true;
                 }
                 "w" => {
                     if let Some(id) = self.wm.focused_id() {
-                        self.wm.close(id);
-                        self.forget_window(id);
+                        self.close_window(id);
                     }
                     self.dirty = true;
                     return true;
                 }
                 " " | "space" => {
-                    self.wm.toggle_maximize_focused();
+                    if let Some(id) = self.wm.focused_id() {
+                        self.toggle_maximize(id);
+                    }
                     self.dirty = true;
                     return true;
                 }
                 _ => {}
             }
         }
-        if self.launcher {
+        if self.launcher_open() {
             return self.launcher_key(key_name, ch, ctrl);
         }
         if key_name == "Escape" {
@@ -810,6 +1520,9 @@ impl DesktopSession {
             return false;
         };
         self.dirty = true;
+        if app == DesktopApp::Browser {
+            return self.browser_key(key_name, ch, ctrl);
+        }
         match app {
             DesktopApp::Terminal => {
                 self.terminal_key(key_name, ch, ctrl);
@@ -941,6 +1654,7 @@ impl DesktopSession {
             "Tab" => self.editor.push_str("  "),
             _ if ctrl && key_name.eq_ignore_ascii_case("s") => {
                 self.save_editor();
+                self.toast("Note saved");
                 return;
             }
             _ => {
@@ -984,6 +1698,11 @@ impl DesktopSession {
 
     pub fn render(&mut self, target: &mut Framebuffer) {
         self.resize(target.width, target.height);
+        let caret = !self.os.theme.motion || (self.boot_elapsed() / CARET_MS).is_multiple_of(2);
+        if caret != self.terminal_caret {
+            self.terminal_caret = caret;
+            self.page_widths[app_slot(DesktopApp::Terminal)] = 0;
+        }
         self.ensure_pages();
         self.frame = self.frame.wrapping_add(1);
         if self.stage == ShellPhase::Entering {
@@ -1000,6 +1719,19 @@ impl DesktopSession {
         if !self.launcher {
             self.hover = None;
         }
+        if self.launcher_closing && self.launcher_progress() == 0 {
+            self.launcher = false;
+            self.launcher_closing = false;
+            self.launcher_started = None;
+        }
+        if self.toast_view().is_none() {
+            self.toast = None;
+        }
+        self.prune_ghosts();
+        let now = self.clock_ms();
+        self.maximize_anims
+            .retain(|anim| now.saturating_sub(anim.started) < MAXIMIZE_MS);
+        let ghosts = self.ghost_views();
 
         let focused = self.wm.focused_id();
         let mut windows: Vec<_> = self.wm.windows().to_vec();
@@ -1012,7 +1744,7 @@ impl DesktopSession {
             .map(|window| WindowView {
                 id: window.id,
                 app: window.app,
-                rect: window.rect,
+                rect: self.visual_rect(window.id, window.rect),
                 minimized: window.minimized,
                 maximized: window.maximized,
                 content: self.pages[app_slot(window.app)].as_ref(),
@@ -1022,10 +1754,34 @@ impl DesktopSession {
                     0
                 },
                 enter: self.window_progress(window.id),
+                focus: self.focus_progress(window.id),
             })
             .collect();
 
         let results = apps::launch_filter(&self.query);
+        let browser = if self.wm.focused_app() == Some(DesktopApp::Browser) {
+            Some(BrowserChrome {
+                url: if self.browser_focus {
+                    &self.browser_input
+                } else {
+                    &self.browser_url
+                },
+                phase: match self.browser_phase {
+                    BrowserPhase::Idle => "idle",
+                    BrowserPhase::Loading => "loading",
+                    BrowserPhase::Error => "error",
+                },
+                error: self.browser_reason.as_deref().unwrap_or(""),
+                focus: self.browser_focus,
+                back: self.browser_can_back(),
+                forward: self.browser_can_forward(),
+                loading: self.browser_loading(),
+                progress: self.browser_progress(),
+                caret: self.browser_caret(),
+            })
+        } else {
+            None
+        };
         let status = DesktopStatus {
             uptime_seconds: self.os.uptime_secs(),
             allocator_used_kib: self.os.frames.used_frames() as u64 * 4,
@@ -1048,11 +1804,15 @@ impl DesktopSession {
                 launcher_query: &self.query,
                 status,
                 clock: Some(&self.clock),
+                browser,
+                ghosts: &ghosts,
+                toast: self.toast_view(),
                 shell: Shell {
                     phase: self.stage,
                     enter: self.enter,
                     launcher_enter: self.launcher_progress(),
                     hover: self.hover,
+                    hover_progress: self.hover_progress(),
                     menu_hover: self.menu_hover,
                     ready: self.ready,
                     time_ms: self.boot_elapsed(),
@@ -1071,14 +1831,30 @@ impl DesktopSession {
             .collect();
         for (app, width) in visible {
             let slot = app_slot(app);
-            if !self.dirty && self.pages[slot].is_some() && self.page_widths[slot] == width {
+            let cached = self.pages[slot].is_some() && self.page_widths[slot] == width;
+            if app == DesktopApp::Browser {
+                if cached && self.browser_built_rev == self.browser_rev {
+                    continue;
+                }
+            } else if !self.dirty && cached {
                 continue;
             }
             let (url, html) = self.app_page(app);
             let mut page = Page::new(&url, &html);
+            if app == DesktopApp::Browser {
+                for (_, css) in &self.browser_css {
+                    page.add_stylesheet(css);
+                }
+                for (src, bytes) in &self.browser_images {
+                    page.add_image(src, bytes);
+                }
+            }
             page.relayout(width);
             self.pages[slot] = Some(page);
             self.page_widths[slot] = width;
+            if app == DesktopApp::Browser {
+                self.browser_built_rev = self.browser_rev;
+            }
         }
         let max = self.max_scroll();
         self.scroll = self.scroll.min(max);
@@ -1089,7 +1865,8 @@ impl DesktopSession {
         match app {
             DesktopApp::Terminal => (
                 String::from("aurora://terminal"),
-                self.terminal.page_html(&self.os.prompt(), true),
+                self.terminal
+                    .page_html(&self.os.prompt(), self.terminal_caret),
             ),
             DesktopApp::Files => self.files_page(),
             DesktopApp::Editor => self.editor_page(),
@@ -1097,11 +1874,7 @@ impl DesktopSession {
             DesktopApp::Calculator => self.calculator_page(),
             DesktopApp::Monitor => self.monitor_page(),
             DesktopApp::Docs => self.docs_page(),
-            DesktopApp::Browser => (
-                self.browser_url.clone(),
-                crate::pages::builtin(&self.browser_url)
-                    .unwrap_or_else(|| String::from("<h1>Page not found</h1>")),
-            ),
+            DesktopApp::Browser => self.browser_document(),
             DesktopApp::RenderLab => (
                 String::from("about:features"),
                 crate::pages::builtin("about:features")
@@ -1257,25 +2030,42 @@ impl DesktopSession {
 
     fn docs_page(&self) -> (String, String) {
         let mut body = String::new();
-        match self.docs_page.and_then(|index| DOCS.get(index)) {
+        match self.docs_page.and_then(|index| DOC_FILES.get(index)) {
             None => {
                 body.push_str(
-                    "<h1>Documents</h1><p class=\"dim\">Notes that ship with this desktop.</p>",
+                    "<h1>Documents</h1><p class=\"dim\">The repository's English manual, compiled into the core.</p>",
                 );
-                for (index, (title, _text)) in DOCS.iter().enumerate() {
+                for (index, (title, path, _)) in DOC_FILES.iter().enumerate() {
                     body.push_str(&format!(
-                        "<p><a href=\"file:action/doc/{}\">{}</a></p>",
-                        index, title
+                        "<p><a href=\"file:action/doc/{}\">{}</a><br><span class=\"dim\">{}</span></p>",
+                        index, title, path
                     ));
                 }
-                body.push_str("<p class=\"dim\">Click a title to read it.</p>");
+                body.push_str("<p class=\"dim\">Click a title to read it. Links between documents work in this app.</p>");
             }
-            Some((title, text)) => {
-                body.push_str(&format!(
-                    "<p><a href=\"file:action/doc/index\">back to all documents</a></p><h1>{}</h1><pre>{}</pre>",
-                    title,
-                    escape_html(text)
-                ));
+            Some((title, path, markdown)) => {
+                body.push_str("<p><a href=\"file:action/doc/index\">all documents</a></p>");
+                body.push_str(&format!("<p class=\"dim\">{}</p>", path));
+                body.push_str(&markdown_to_html(markdown));
+                let index = self.docs_page.unwrap_or(0);
+                body.push_str("<hr><p>");
+                if index > 0 {
+                    body.push_str(&format!(
+                        "<a href=\"file:action/doc/{}\">&larr; {}</a> &nbsp; ",
+                        index - 1,
+                        DOC_FILES[index - 1].0
+                    ));
+                }
+                body.push_str("<a href=\"file:action/doc/index\">Contents</a>");
+                if index + 1 < DOC_FILES.len() {
+                    body.push_str(&format!(
+                        " &nbsp; <a href=\"file:action/doc/{}\">{} &rarr;</a>",
+                        index + 1,
+                        DOC_FILES[index + 1].0
+                    ));
+                }
+                body.push_str("</p>");
+                let _ = title;
             }
         }
         (String::from("aurora://docs"), page("Documents", &body))
@@ -1348,6 +2138,54 @@ impl DesktopSession {
         out.push_str(&format!(",\"editorBytes\":{},", self.editor.len()));
         out.push_str("\"calc\":");
         push_json_string(&mut out, &self.calc.display());
+        out.push(',');
+        out.push_str("\"browser\":{\"url\":");
+        push_json_string(&mut out, &self.browser_url);
+        out.push_str(",\"input\":");
+        push_json_string(&mut out, &self.browser_input);
+        out.push_str(&format!(
+            ",\"phase\":\"{}\",\"error\":\"{}\",\"loading\":{},\"back\":{},\"forward\":{},\"editing\":{},\"css\":{},\"images\":{}}},",
+            match self.browser_phase {
+                BrowserPhase::Idle => "idle",
+                BrowserPhase::Loading => "loading",
+                BrowserPhase::Error => "error",
+            },
+            self.browser_reason
+                .as_deref()
+                .unwrap_or("")
+                .replace('"', "'"),
+            self.browser_loading(),
+            self.browser_can_back(),
+            self.browser_can_forward(),
+            self.browser_focus,
+            self.browser_css.len(),
+            self.browser_images.len()
+        ));
+        out.push_str("\"links\":[");
+        if let Some(rect) = self.wm.focused().map(|window| window.rect) {
+            if self.wm.focused_app() == Some(DesktopApp::Browser) {
+                let content = DesktopRenderer::browser_content_rect(rect);
+                let links = self.pages[app_slot(DesktopApp::Browser)]
+                    .as_ref()
+                    .map(|page| page.link_boxes())
+                    .unwrap_or_default();
+                for (index, (href, x, y, w, h)) in links.iter().enumerate() {
+                    if index > 0 {
+                        out.push(',');
+                    }
+                    out.push_str("{\"href\":");
+                    push_json_string(&mut out, href);
+                    out.push_str(&format!(
+                        ",\"x\":{},\"y\":{},\"w\":{},\"h\":{}}}",
+                        content.x + x,
+                        content.y + y - self.scroll,
+                        w,
+                        h
+                    ));
+                }
+            }
+        }
+        out.push(']');
         out.push(',');
         out.push_str(&format!("\"scroll\":{},\"icons\":[", self.scroll));
         for (index, app) in DesktopApp::ICONS.iter().copied().enumerate() {
@@ -1432,22 +2270,39 @@ fn fit_rect(rect: Rect, bounds: Rect) -> Rect {
     )
 }
 
-const DOCS: [(&str, &str); 4] = [
+/// The user manual is the repository's real Markdown, compiled into the
+/// module. The Documents app renders it with a small Markdown reader, so the
+/// desktop and the repository cannot drift apart.
+const DOC_FILES: [(&str, &str, &str); 6] = [
     (
-        "What was merged",
-        "Three archives met here. The Rust kernel seed is the base. AuroraOS contributed the window manager, launcher, themes, and desktop composition. AxiomOS contributed the application ideas: files, monitor, editor, settings, calculator. The browser and Next.js simulations were dropped; their useful behaviour was rebuilt in Rust.",
+        "Read me",
+        "README.md",
+        include_str!("../../../../README.md"),
     ),
     (
-        "Architecture",
-        "One no_std core serves two targets: the x86_64 kernel and this WebAssembly module. Both use the same window manager, compositor, theme, VFS, shell, and HTML renderer. In the browser the host only copies the RGBA framebuffer into one canvas and forwards pointer and key events. It does not draw chrome or app content.",
+        "Browser",
+        "docs/BROWSER.md",
+        include_str!("../../../../docs/BROWSER.md"),
     ),
     (
-        "Controls",
-        "Click an icon to open an app. Drag a title bar to move a window. Drag the bottom-right corner to resize. Use the dots to close, minimise, or maximize. Alt+Tab cycles focus. Ctrl+K opens the launcher, Ctrl+T the terminal, Ctrl+W closes the focused window, Ctrl+Space maximizes it. Click the wallpaper to drop focus.",
+        "Animations",
+        "docs/ANIMATIONS.md",
+        include_str!("../../../../docs/ANIMATIONS.md"),
     ),
     (
-        "Tests and limits",
-        "make verify runs the host unit tests, the integration tests, the Wasmtime ABI checks, and the QEMU boot checks. The desktop session tests cover icon clicks, dragging, resizing, focus, the real shell, theme changes, and editor saves. The session is not a multi-user system, the scheduler is a model, and the editor appends at the end of the file.",
+        "Status",
+        "docs/STATUS.md",
+        include_str!("../../../../docs/STATUS.md"),
+    ),
+    (
+        "Testing",
+        "docs/TESTING.md",
+        include_str!("../../../../docs/TESTING.md"),
+    ),
+    (
+        "Roadmap",
+        "docs/ROADMAP.md",
+        include_str!("../../../../docs/ROADMAP.md"),
     ),
 ];
 
@@ -1457,7 +2312,175 @@ fn doc_index(name: &str) -> Option<usize> {
     }
     name.parse::<usize>()
         .ok()
-        .filter(|index| *index < DOCS.len())
+        .filter(|index| *index < DOC_FILES.len())
+}
+
+fn doc_target(url: &str) -> Option<usize> {
+    let url = url.split('#').next().unwrap_or("").trim();
+    DOC_FILES.iter().position(|(_, path, _)| {
+        url == *path
+            || url.ends_with(&format!("/{}", path))
+            || url == path.rsplit('/').next().unwrap_or("")
+    })
+}
+
+fn markdown_inline(text: &str) -> String {
+    let escaped = escape_html(text);
+    let bytes = escaped.as_bytes();
+    let mut out = String::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        let rest = &escaped[index..];
+        if let Some(after) = rest.strip_prefix("**") {
+            if let Some(end) = after.find("**") {
+                out.push_str("<b>");
+                out.push_str(&after[..end]);
+                out.push_str("</b>");
+                index += 2 + end + 2;
+                continue;
+            }
+        }
+        if let Some(after) = rest.strip_prefix('`') {
+            if let Some(end) = after.find('`') {
+                out.push_str("<b>");
+                out.push_str(&after[..end]);
+                out.push_str("</b>");
+                index += 1 + end + 1;
+                continue;
+            }
+        }
+        if rest.starts_with('[') {
+            if let Some(close) = rest.find("](") {
+                if let Some(end) = rest[close + 2..].find(')') {
+                    let label = &rest[1..close];
+                    let url = &rest[close + 2..close + 2 + end];
+                    if let Some(target) = doc_target(url) {
+                        out.push_str(&format!(
+                            "<a href=\"file:action/doc/{}\">{}</a>",
+                            target, label
+                        ));
+                    } else if url.starts_with("http://") || url.starts_with("https://") {
+                        out.push_str(&format!("<a href=\"{}\">{}</a>", url, label));
+                    } else {
+                        out.push_str(label);
+                    }
+                    index += close + 2 + end + 1;
+                    continue;
+                }
+            }
+        }
+        let ch = escaped[index..].chars().next().unwrap_or(' ');
+        out.push(ch);
+        index += ch.len_utf8();
+    }
+    out
+}
+
+fn markdown_to_html(markdown: &str) -> String {
+    let mut out = String::new();
+    let mut in_code = false;
+    let mut in_list = false;
+    let mut in_table = false;
+    let mut table_header = false;
+    for line in markdown.lines() {
+        let trimmed = line.trim_end();
+        let text = trimmed.trim();
+        if text.starts_with("```") {
+            if in_list {
+                out.push_str("</ul>");
+                in_list = false;
+            }
+            if in_table {
+                out.push_str("</table>");
+                in_table = false;
+            }
+            if in_code {
+                out.push_str("</pre>");
+            } else {
+                out.push_str("<pre>");
+            }
+            in_code = !in_code;
+            continue;
+        }
+        if in_code {
+            out.push_str(&escape_html(trimmed));
+            out.push('\n');
+            continue;
+        }
+        if in_table && !text.starts_with('|') {
+            out.push_str("</table>");
+            in_table = false;
+        }
+        if text.is_empty() {
+            if in_list {
+                out.push_str("</ul>");
+                in_list = false;
+            }
+            continue;
+        }
+        if let Some(rest) = text.strip_prefix("- ") {
+            if !in_list {
+                out.push_str("<ul>");
+                in_list = true;
+            }
+            out.push_str(&format!("<li>{}</li>", markdown_inline(rest)));
+            continue;
+        }
+        if in_list {
+            out.push_str("</ul>");
+            in_list = false;
+        }
+        if text.starts_with('|') {
+            if !in_table {
+                out.push_str("<table>");
+                in_table = true;
+                table_header = true;
+            }
+            let cells: Vec<&str> = text.trim_matches('|').split('|').map(str::trim).collect();
+            if cells
+                .iter()
+                .all(|cell| !cell.is_empty() && cell.chars().all(|c| c == '-' || c == ':'))
+            {
+                continue;
+            }
+            out.push_str("<tr>");
+            for cell in cells {
+                let tag = if table_header { "th" } else { "td" };
+                out.push_str(&format!("<{}>{}</{}>", tag, markdown_inline(cell), tag));
+            }
+            out.push_str("</tr>");
+            table_header = false;
+            continue;
+        }
+        let hashes = text.chars().take_while(|c| *c == '#').count();
+        if hashes > 0 && hashes <= 3 && text[hashes..].starts_with(' ') {
+            let level = hashes;
+            out.push_str(&format!(
+                "<h{level}>{}</h{level}>",
+                markdown_inline(&text[hashes + 1..])
+            ));
+            continue;
+        }
+        if text == "---" {
+            out.push_str("<hr>");
+            continue;
+        }
+        if let Some(rest) = text.strip_prefix("> ") {
+            out.push_str(&format!("<p class=\"dim\">{}</p>", markdown_inline(rest)));
+            continue;
+        }
+        out.push_str(&format!("<p>{}</p>", markdown_inline(text)));
+    }
+    if in_list {
+        out.push_str("</ul>");
+    }
+    if in_table {
+        out.push_str("</table>");
+    }
+    if in_code {
+        out.push_str("</pre>");
+    }
+    out
 }
 
 fn parent_path(path: &str) -> String {
@@ -1537,6 +2560,91 @@ fn push_json_string(out: &mut String, text: &str) {
     out.push('"');
 }
 
+fn normalize_address(input: &str) -> String {
+    let value = input.trim();
+    if value.starts_with("http://")
+        || value.starts_with("https://")
+        || value.starts_with("about:")
+        || value.starts_with("aurora://")
+    {
+        return value.to_string();
+    }
+    if value.starts_with("site/") || value.ends_with(".html") {
+        return value.to_string();
+    }
+    if !value.contains(char::is_whitespace) && value.contains('.') {
+        return format!("https://{}", value);
+    }
+    value.to_string()
+}
+
+fn is_fetchable(address: &str) -> bool {
+    address.starts_with("http://")
+        || address.starts_with("https://")
+        || (address.ends_with(".html") && !address.contains(char::is_whitespace))
+}
+
+fn resolve_resource(base: &str, href: &str) -> String {
+    let href = href.trim();
+    if href.starts_with("http://")
+        || href.starts_with("https://")
+        || href.starts_with("about:")
+        || href.starts_with("aurora://")
+    {
+        return href.to_string();
+    }
+    if base.starts_with("aurora://") || base.starts_with("about:") {
+        return href.to_string();
+    }
+    if let Ok(parsed) = Url::parse(base) {
+        if let Ok(resolved) = parsed.resolve(href) {
+            return resolved.to_string();
+        }
+    }
+    join_relative(base, href)
+}
+
+fn join_relative(base: &str, href: &str) -> String {
+    if href.starts_with('/') {
+        return href.to_string();
+    }
+    let dir = base.rsplit_once('/').map(|(dir, _)| dir).unwrap_or("");
+    let mut parts: Vec<&str> = dir.split('/').filter(|part| !part.is_empty()).collect();
+    for segment in href.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    parts.join("/")
+}
+
+fn strip_scripts(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    loop {
+        let lower = rest.to_ascii_lowercase();
+        match lower.find("<script") {
+            Some(start) => {
+                out.push_str(&rest[..start]);
+                let after = &rest[start..];
+                match after.to_ascii_lowercase().find("</script>") {
+                    Some(end) => rest = &after[end + "</script>".len()..],
+                    None => break,
+                }
+            }
+            None => {
+                out.push_str(rest);
+                break;
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1602,16 +2710,10 @@ mod tests {
         let window = session.wm.focused()?;
         let content = content_rect(window.rect);
         let page = session.pages[app_slot(window.app)].as_ref()?;
-        for y in (0..content.height).step_by(4) {
-            for x in (0..content.width).step_by(4) {
-                if let Some(href) = page.hit_test(x, y) {
-                    if href.contains(needle) {
-                        return Some((content.x + x, content.y + y));
-                    }
-                }
-            }
-        }
-        None
+        page.link_boxes()
+            .into_iter()
+            .find(|(href, _, _, _, _)| href.contains(needle))
+            .map(|(_, x, y, w, h)| (content.x + x + w / 2, content.y + y + h / 2))
     }
 
     #[test]
@@ -1932,6 +3034,169 @@ mod tests {
             assert_eq!(status.matches("\"focus\":").count(), 1);
             assert!(status.contains("\"icons\":["));
         }
+    }
+
+    #[test]
+    fn ease_out_is_front_loaded_and_lands_exactly() {
+        assert_eq!(DesktopRenderer::ease_out(0), 0);
+        assert_eq!(DesktopRenderer::ease_out(100), 100);
+        assert!(DesktopRenderer::ease_out(50) > 50);
+        let early = DesktopRenderer::ease_out(20);
+        let late = DesktopRenderer::ease_out(80);
+        assert!(early < late && late < 100);
+    }
+
+    #[test]
+    fn launcher_close_reverses_before_it_hides() {
+        let mut session = session();
+        session.set_time(1_000);
+        session.set_launcher(true);
+        session.set_time(1_170);
+        let full = session.launcher_progress();
+        assert_eq!(full, 100);
+        session.set_launcher(false);
+        session.set_time(1_180);
+        assert!(!session.launcher_open());
+        assert!(session.launcher_progress() < full);
+        let mut fb = Framebuffer::new(1200, 800);
+        session.render(&mut fb);
+        session.set_time(1_360);
+        session.render(&mut fb);
+        assert!(!session.launcher);
+        assert_eq!(session.launcher_progress(), 0);
+    }
+
+    #[test]
+    fn close_and_minimise_leave_a_ghost_that_expires() {
+        let mut session = session();
+        session.set_time(2_000);
+        session.open(DesktopApp::Editor);
+        session.key("w", None, true, false, false);
+        assert_eq!(session.ghosts.len(), 1);
+        assert!(session.animating());
+        session.open(DesktopApp::Files);
+        session.key("m", None, true, false, false);
+        assert_eq!(session.ghosts.len(), 2);
+        let mut fb = Framebuffer::new(1200, 800);
+        session.set_time(2_400);
+        session.render(&mut fb);
+        assert!(session.ghosts.is_empty());
+    }
+
+    #[test]
+    fn toast_slides_holds_and_fades_only_with_motion() {
+        let mut animated = session();
+        animated.set_time(3_000);
+        animated.open(DesktopApp::Editor);
+        animated.key("s", None, true, false, false);
+        let enter = animated.toast_view().expect("toast");
+        assert!(enter.enter < 100 && enter.out == 0);
+        animated.set_time(3_300);
+        assert_eq!(animated.toast_view().expect("held toast").enter, 100);
+        animated.set_time(3_200 + TOAST_HOLD_MS);
+        assert!(animated.toast_view().expect("fading toast").out > 0);
+        animated.set_time(3_200 + TOAST_HOLD_MS + TOAST_OUT_MS + 10);
+        assert!(animated.toast_view().is_none());
+
+        let mut calm = session();
+        calm.os.theme.motion = false;
+        calm.set_time(4_000);
+        calm.open(DesktopApp::Editor);
+        calm.key("s", None, true, false, false);
+        assert!(calm.toast_view().is_none());
+        calm.key("w", None, true, false, false);
+        assert!(calm.ghosts.is_empty());
+    }
+
+    #[test]
+    fn the_local_site_fetches_css_and_paints_its_bmp() {
+        let mut session = session();
+        session.set_time(10_000);
+        session.open(DesktopApp::Browser);
+        let mut fb = Framebuffer::new(1200, 800);
+        session.render(&mut fb);
+        session.browser_open("site/index.html");
+        let first = session.take_fetch_requests();
+        assert_eq!(first.len(), 1, "{:?}", first);
+        session.browser_fetch_result(
+            first[0].0,
+            true,
+            include_bytes!("../../../../docs/preview/site/index.html"),
+        );
+        session.set_time(10_100);
+        session.render(&mut fb);
+        let resources = session.take_fetch_requests();
+        assert!(
+            resources.iter().any(|(_, url)| url.ends_with("style.css")),
+            "{:?}",
+            resources
+        );
+        assert!(
+            resources.iter().any(|(_, url)| url.ends_with("coast.bmp")),
+            "{:?}",
+            resources
+        );
+        for (id, url) in resources {
+            if url.ends_with("style.css") {
+                session.browser_fetch_result(
+                    id,
+                    true,
+                    include_bytes!("../../../../docs/preview/site/style.css"),
+                );
+            } else if url.ends_with("coast.bmp") {
+                session.browser_fetch_result(
+                    id,
+                    true,
+                    include_bytes!("../../../../docs/preview/site/img/coast.bmp"),
+                );
+            }
+        }
+        session.set_time(10_300);
+        session.render(&mut fb);
+        let page = session.pages[app_slot(DesktopApp::Browser)]
+            .as_ref()
+            .expect("page");
+        let image = page
+            .layout()
+            .items
+            .iter()
+            .find_map(|item| match item {
+                crate::layout::Item::Image { x, y, w, h, .. } => Some((*x, *y, *w, *h)),
+                _ => None,
+            })
+            .expect("image item");
+        assert!(image.2 > 100 && image.3 > 100, "{:?}", image);
+        let window = session.wm.focused().expect("browser window");
+        let content = DesktopRenderer::browser_content_rect(window.rect);
+        let pixel = fb.get(
+            content.x + image.0 + image.2 / 2,
+            content.y + image.1 - session.scroll + image.3 / 2,
+        );
+        assert_ne!(pixel, 0xF6F7F4, "the bitmap was not painted");
+    }
+
+    #[test]
+    fn the_documents_app_embeds_the_manual_with_working_links() {
+        let mut session = session();
+        session.open(DesktopApp::Docs);
+        let (_, index) = session.app_page(DesktopApp::Docs);
+        assert!(index.contains("Read me") && index.contains("Browser"));
+        session.action("doc/1");
+        let (_, browser) = session.app_page(DesktopApp::Docs);
+        assert!(browser.contains("Browser") && browser.contains("host_fetch"));
+        session.action("doc/index");
+        assert!(session.app_page(DesktopApp::Docs).1.contains("Read me"));
+    }
+
+    #[test]
+    fn markdown_renders_headings_lists_and_tables() {
+        let html = markdown_to_html("# Title\n\n- one\n- two\n\n| A | B |\n|---|---|\n| 1 | 2 |\n");
+        assert!(html.contains("<h1>Title</h1>"));
+        assert!(html.contains("<ul><li>one</li><li>two</li></ul>"));
+        assert!(html
+            .contains("<table><tr><th>A</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></table>"));
+        let link = markdown_to_html("See [Browser](docs/BROWSER.md).");
+        assert!(link.contains("file:action/doc/1"), "{}", link);
     }
 
     #[test]

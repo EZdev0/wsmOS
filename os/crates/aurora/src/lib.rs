@@ -16,6 +16,7 @@
 //! | `url`      | RFC 3986-style URL parser and relative reference resolver      |
 //! | `http`     | HTTP/1.1 request builder and response parser (chunked, etc.)   |
 //! | `html`     | forgiving HTML tokenizer + tree builder (arena DOM)            |
+//! | `image`    | BMP decoding and clipped nearest-neighbour image scaling      |
 //! | `css`      | CSS parser, selectors, specificity                             |
 //! | `style`    | cascade + computed style + user-agent stylesheet               |
 //! | `layout`   | block / inline / list / table layout engine                    |
@@ -46,6 +47,7 @@ pub mod desktop_session;
 pub mod font;
 pub mod html;
 pub mod http;
+pub mod image;
 pub mod input;
 pub mod layout;
 pub mod mem;

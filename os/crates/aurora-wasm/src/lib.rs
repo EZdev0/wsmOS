@@ -28,6 +28,13 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
     core::arch::wasm32::unreachable()
 }
 
+// The host owns the network. The core asks for a URL and the host delivers
+// bytes or an error reason through `aurora_fetch_result`; the module itself
+// never opens a socket.
+extern "C" {
+    fn host_fetch(id: u32, ptr: *const u8, len: usize);
+}
+
 struct State {
     browsers: Vec<Option<Browser>>,
     fb: Framebuffer,
@@ -188,6 +195,28 @@ pub extern "C" fn desktop_clock(ptr: *const u8, len: usize) {
 #[no_mangle]
 pub extern "C" fn desktop_tick(ms: u32) {
     desk().set_time(ms);
+    for (id, url) in desk().take_fetch_requests() {
+        let bytes = url.as_bytes();
+        // SAFETY: the host copies the URL synchronously. The slice stays valid
+        // for the call because `url` is not mutated until it returns.
+        unsafe { host_fetch(id, bytes.as_ptr(), bytes.len()) };
+    }
+}
+
+/// Host fetch result. `ok` is 1 for a document and 0 for a failure, in which
+/// case `ptr`/`len` hold a human-readable reason.
+#[no_mangle]
+pub extern "C" fn aurora_fetch_result(id: u32, ok: u32, ptr: *const u8, len: usize) -> i32 {
+    desk().browser_fetch_result(id, ok != 0, bytes(ptr, len));
+    0
+}
+
+/// Load an address without synthesising pointer clicks. Used by the host tests
+/// and by the address bar's Go action.
+#[no_mangle]
+pub extern "C" fn desktop_browser_open(ptr: *const u8, len: usize) -> i32 {
+    desk().browser_open(s(ptr, len));
+    0
 }
 
 /// Non-zero while the shell needs the next animation frame. The host draws

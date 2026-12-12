@@ -1,10 +1,11 @@
 //! Page model: parsing, styling, layout, painting, hit testing and history.
 
 use crate::css::Stylesheet;
-use crate::html::Document;
-use crate::layout::{layout_document_with_font, Item, Layout};
+use crate::html::{Document, NodeId};
+use crate::image::{self, Bitmap};
+use crate::layout::{layout_document_with_images, ImageInfo, Item, Layout};
 use crate::raster::Framebuffer;
-use crate::style::{compute_styles, ComputedStyle};
+use crate::style::{compute_styles_with_hover, ComputedStyle};
 use crate::ui_text::{self, MONO};
 use crate::url::Url;
 use alloc::string::{String, ToString};
@@ -22,6 +23,10 @@ pub struct Page {
     layout_w: i32,
     bg: u32,
     dirty: bool,
+    /// The element under the pointer, matched by `:hover` on the next layout.
+    hovered: Option<NodeId>,
+    /// Decoded bitmaps, keyed by the raw `src` the document used.
+    images: Vec<(String, Bitmap)>,
     /// The Terminal keeps the 8x8 raster face; every other page is sans.
     mono: bool,
 }
@@ -45,9 +50,17 @@ impl Page {
         for l in doc.find_all("link") {
             let rel = doc.attr(l, "rel").unwrap_or("").to_ascii_lowercase();
             if rel.split_whitespace().any(|r| r == "stylesheet") {
-                if let (Some(href), Some(b)) = (doc.attr(l, "href"), &base) {
-                    if let Ok(u) = b.resolve(href) {
-                        stylesheet_urls.push(u.to_string());
+                if let Some(href) = doc.attr(l, "href") {
+                    // Relative pages such as the bundled site have no absolute
+                    // base URL; keep the raw href so the session can fetch it
+                    // against the host origin.
+                    let resolved = base
+                        .as_ref()
+                        .and_then(|b| b.resolve(href).ok())
+                        .map(|u| u.to_string())
+                        .unwrap_or_else(|| href.trim().to_string());
+                    if !resolved.is_empty() && !stylesheet_urls.contains(&resolved) {
+                        stylesheet_urls.push(resolved);
                     }
                 }
             }
@@ -64,8 +77,67 @@ impl Page {
             layout_w: 0,
             bg: 0xFFFFFF,
             dirty: true,
+            hovered: None,
+            images: Vec::new(),
             mono: url.starts_with("aurora://terminal"),
         }
+    }
+
+    /// Mark the hovered link node. Returns true when the node changed, so the
+    /// session can request a fresh layout without repainting every pointer
+    /// move. A point outside every link clears the state.
+    pub fn set_hover(&mut self, x: i32, y: i32) -> bool {
+        let node = self
+            .layout
+            .links
+            .iter()
+            .rev()
+            .find(|link| x >= link.x && x < link.x + link.w && y >= link.y && y < link.y + link.h)
+            .map(|link| link.node);
+        if node == self.hovered {
+            return false;
+        }
+        self.hovered = node;
+        self.dirty = true;
+        true
+    }
+
+    pub fn hovered(&self) -> Option<NodeId> {
+        self.hovered
+    }
+
+    /// Raw `src` values of every `<img>` in document order, without duplicates.
+    pub fn image_sources(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for id in self.doc.find_all("img") {
+            let src = self.doc.attr(id, "src").unwrap_or("").trim();
+            if !src.is_empty() && !out.iter().any(|seen: &String| seen == src) {
+                out.push(src.to_string());
+            }
+        }
+        out
+    }
+
+    /// Accept the bytes the session fetched for one `<img src>`. Only a valid
+    /// BMP is stored; a bad response leaves the alt placeholder in place.
+    pub fn add_image(&mut self, src: &str, bytes: &[u8]) -> bool {
+        let Some(bitmap) = image::decode_bmp(bytes) else {
+            return false;
+        };
+        if let Some(slot) = self.images.iter_mut().find(|(seen, _)| seen == src) {
+            slot.1 = bitmap;
+        } else {
+            self.images.push((src.to_string(), bitmap));
+        }
+        self.dirty = true;
+        true
+    }
+
+    fn image(&self, src: &str) -> Option<&Bitmap> {
+        self.images
+            .iter()
+            .find(|(seen, _)| seen == src)
+            .map(|(_, bitmap)| bitmap)
     }
 
     pub fn add_stylesheet(&mut self, css: &str) {
@@ -78,8 +150,18 @@ impl Page {
             return;
         }
         let refs: Vec<&Stylesheet> = self.sheets.iter().collect();
-        self.styles = compute_styles(&self.doc, &refs);
-        self.layout = layout_document_with_font(&self.doc, &self.styles, width, !self.mono);
+        self.styles = compute_styles_with_hover(&self.doc, &refs, self.hovered);
+        let images: Vec<ImageInfo> = self
+            .images
+            .iter()
+            .map(|(src, bitmap)| ImageInfo {
+                src: src.clone(),
+                width: bitmap.width,
+                height: bitmap.height,
+            })
+            .collect();
+        self.layout =
+            layout_document_with_images(&self.doc, &self.styles, width, !self.mono, &images);
         self.layout_w = width;
         self.dirty = false;
         self.bg = 0xFFFFFF;
@@ -128,6 +210,11 @@ impl Page {
                         fb.draw_text(*x, sy, text, *color, *scale, *bold, *italic);
                     } else {
                         ui_text::draw(fb, ui_text::face_for(*font), *x, sy, text, *color, 255);
+                    }
+                }
+                Item::Image { x, y, w, h, src } => {
+                    if let Some(bitmap) = self.image(src) {
+                        image::draw_scaled(fb, bitmap, *x, *y - scroll_y, *w, *h);
                     }
                 }
             }
@@ -179,9 +266,34 @@ impl Page {
                         ui_text::draw(fb, ui_text::face_for(*font), x + *ix, sy, text, *color, 255);
                     }
                 }
+                Item::Image {
+                    x: ix,
+                    y: iy,
+                    w: iw,
+                    h: ih,
+                    src,
+                } => {
+                    if let Some(bitmap) = self.image(src) {
+                        image::draw_scaled(fb, bitmap, x + *ix, y + *iy - scroll_y, *iw, *ih);
+                    }
+                }
             }
         }
         fb.reset_clip();
+    }
+
+    /// Link boxes with resolved targets, in document coordinates. The desktop
+    /// status exposes these so the host checks can click a real link instead of
+    /// guessing at glyph positions.
+    pub fn link_boxes(&self) -> Vec<(String, i32, i32, i32, i32)> {
+        self.layout
+            .links
+            .iter()
+            .filter_map(|link| {
+                self.hit_test(link.x + (link.w / 2).max(0), link.y + (link.h / 2).max(0))
+                    .map(|href| (href, link.x, link.y, link.w, link.h))
+            })
+            .collect()
     }
 
     /// Return the (resolved) link target at a document coordinate.
@@ -343,6 +455,203 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn solid_bmp(width: i32, height: i32, color: u32) -> Vec<u8> {
+        let stride = (width as usize * 3).div_ceil(4) * 4;
+        let offset = 54usize;
+        let pixel_bytes = stride * height as usize;
+        let mut data = Vec::new();
+        data.extend_from_slice(b"BM");
+        data.extend_from_slice(&((offset + pixel_bytes) as u32).to_le_bytes());
+        data.extend_from_slice(&[0; 4]);
+        data.extend_from_slice(&(offset as u32).to_le_bytes());
+        data.extend_from_slice(&40u32.to_le_bytes());
+        data.extend_from_slice(&width.to_le_bytes());
+        data.extend_from_slice(&height.to_le_bytes());
+        data.extend_from_slice(&1u16.to_le_bytes());
+        data.extend_from_slice(&24u16.to_le_bytes());
+        data.extend_from_slice(&0u32.to_le_bytes());
+        data.extend_from_slice(&(pixel_bytes as u32).to_le_bytes());
+        data.extend_from_slice(&[0; 16]);
+        let (red, green, blue) = (
+            ((color >> 16) & 0xff) as u8,
+            ((color >> 8) & 0xff) as u8,
+            (color & 0xff) as u8,
+        );
+        for _ in 0..height {
+            let mut line = Vec::new();
+            for _ in 0..width {
+                line.extend_from_slice(&[blue, green, red]);
+            }
+            while line.len() < stride {
+                line.push(0);
+            }
+            data.extend_from_slice(&line);
+        }
+        data
+    }
+
+    #[test]
+    fn hover_tracks_the_link_node_and_restyles_it() {
+        let html = "<body style='margin:0'><p><a href='u'>link</a></p></body>";
+        let mut page = Page::new("aurora://browser", html);
+        page.add_stylesheet(
+            "a{color:#000000;background:#ffffff}a:hover{color:#ff0000;background:#eeeeee}",
+        );
+        page.relayout(400);
+        let link = page.doc.find_all("a")[0];
+        let rect = page.layout().links.first().expect("link rect");
+        let (x, y) = (rect.x + 1, rect.y + 1);
+        assert!(page.set_hover(x, y));
+        assert_eq!(page.hovered(), Some(link));
+        page.relayout(400);
+        let color = page
+            .layout()
+            .items
+            .iter()
+            .find_map(|item| match item {
+                Item::Text { text, color, .. } if text == "link" => Some(*color),
+                _ => None,
+            })
+            .expect("link text");
+        assert_eq!(color, 0xff0000);
+        assert!(page
+            .layout()
+            .items
+            .iter()
+            .any(|item| matches!(item, Item::Rect { color, .. } if *color == 0xeeeeee)));
+        assert!(page.set_hover(400, 400));
+        assert_eq!(page.hovered(), None);
+        page.relayout(400);
+        let color = page
+            .layout()
+            .items
+            .iter()
+            .find_map(|item| match item {
+                Item::Text { text, color, .. } if text == "link" => Some(*color),
+                _ => None,
+            })
+            .expect("link text");
+        assert_eq!(color, 0x000000);
+    }
+
+    #[test]
+    fn external_stylesheets_resolve_and_apply() {
+        let mut page = Page::new(
+            "http://x.org/dir/page.html",
+            "<link rel=stylesheet href=style.css><p class=note>Hi</p>",
+        );
+        assert_eq!(page.stylesheet_urls, ["http://x.org/dir/style.css"]);
+        page.add_stylesheet(".note{color:#123456}");
+        page.relayout(300);
+        let color = page
+            .layout()
+            .items
+            .iter()
+            .find_map(|item| match item {
+                Item::Text { text, color, .. } if text == "Hi" => Some(*color),
+                _ => None,
+            })
+            .expect("paragraph text");
+        assert_eq!(color, 0x123456);
+
+        // The bundled site has a relative URL, so the raw href must survive.
+        let relative = Page::new(
+            "site/index.html",
+            "<link rel=stylesheet href=site.css><p class=note>x</p>",
+        );
+        assert_eq!(relative.stylesheet_urls, ["site.css"]);
+    }
+
+    #[test]
+    fn decoded_images_get_real_boxes_and_paint() {
+        let bytes = solid_bmp(10, 5, 0x336699);
+        let mut page = Page::new(
+            "site/page.html",
+            "<body style='margin:0'><img src='pic.bmp' width='40' alt='Pic'></body>",
+        );
+        assert_eq!(page.image_sources(), ["pic.bmp"]);
+        assert!(page.add_image("pic.bmp", &bytes));
+        page.relayout(600);
+        let (w, h, src) = page
+            .layout()
+            .items
+            .iter()
+            .find_map(|item| match item {
+                Item::Image { w, h, src, .. } => Some((*w, *h, src.clone())),
+                _ => None,
+            })
+            .expect("image item");
+        assert_eq!((w, h), (40, 20));
+        assert_eq!(src, "pic.bmp");
+
+        let mut fb = Framebuffer::new(60, 30);
+        fb.clear(0xffffff);
+        page.paint_clipped(&mut fb, 0, 0, 0, 60, 30);
+        assert_eq!(fb.get(10, 10), 0x336699);
+
+        let mut wide = Page::new(
+            "site/wide.html",
+            "<body style='margin:0'><img src='pic.bmp' width='400'></body>",
+        );
+        wide.add_stylesheet("img{max-width:100%}");
+        assert!(wide.add_image("pic.bmp", &bytes));
+        wide.relayout(200);
+        let (w, h) = wide
+            .layout()
+            .items
+            .iter()
+            .find_map(|item| match item {
+                Item::Image { w, h, .. } => Some((*w, *h)),
+                _ => None,
+            })
+            .expect("scaled image item");
+        assert_eq!((w, h), (200, 100));
+    }
+
+    #[test]
+    fn the_bundled_site_bitmap_becomes_a_real_image_box() {
+        let html = include_str!("../../../../docs/preview/site/index.html");
+        let css = include_str!("../../../../docs/preview/site/style.css");
+        let mut page = Page::new("site/index.html", html);
+        page.add_stylesheet(css);
+        assert!(page.add_image(
+            "img/coast.bmp",
+            include_bytes!("../../../../docs/preview/site/img/coast.bmp")
+        ));
+        page.relayout(680);
+        let image = page.layout().items.iter().find_map(|item| match item {
+            Item::Image { w, h, .. } => Some((*w, *h)),
+            _ => None,
+        });
+        assert!(
+            image.is_some(),
+            "no image item: {:?}",
+            page.layout().items.len()
+        );
+        let (w, h) = image.unwrap();
+        assert!(w > 100 && h > 50, "{w}x{h}");
+    }
+
+    #[test]
+    fn missing_and_malformed_images_keep_the_alt_placeholder() {
+        let mut page = Page::new(
+            "site/gone.html",
+            "<body style='margin:0'><img src='gone.bmp' alt='Missing'></body>",
+        );
+        assert!(!page.add_image("bad.bmp", b"not a bitmap"));
+        page.relayout(300);
+        assert!(!page
+            .layout()
+            .items
+            .iter()
+            .any(|item| matches!(item, Item::Image { .. })));
+        assert!(page
+            .layout()
+            .items
+            .iter()
+            .any(|item| matches!(item, Item::Text { text, .. } if text == "Missing")));
     }
 
     #[test]

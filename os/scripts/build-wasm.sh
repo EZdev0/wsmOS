@@ -6,7 +6,7 @@ OS_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 cd "$OS_ROOT"
 
 . "$HOME/.cargo/env" 2>/dev/null || true
-RUSTFLAGS="-C target-feature=+simd128" \
+RUSTFLAGS="-C target-feature=+simd128 -C link-arg=--allow-undefined" \
   cargo build --release --target wasm32-unknown-unknown -p aurora-wasm
 
 OUT="target/wasm32-unknown-unknown/release/aurora_wasm.wasm"

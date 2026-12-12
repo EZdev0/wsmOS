@@ -14,7 +14,7 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const VFS_KEY = "wsmo.vfs.v1";
 const THEME_KEY = "wsmo.theme.v1";
-const ASSET_VERSION = "6";
+const ASSET_VERSION = "19";
 let api = null;
 let dirty = true;
 let lastDraw = 0;
@@ -84,8 +84,11 @@ function resize() {
   }
 }
 
+const drawTimes = [];
+
 function draw(now) {
   if (!api) return;
+  const started = performance.now();
   callString(api.desktop_clock, clockText());
   const pointer = api.desktop_render();
   const width = api.desktop_width();
@@ -110,6 +113,9 @@ function draw(now) {
     boot.classList.add("gone");
   }
   lastDraw = now;
+  // Time spent producing one frame: Rust render plus the canvas copy.
+  drawTimes.push(performance.now() - started);
+  if (drawTimes.length > 600) drawTimes.shift();
 }
 
 function schedule() {
@@ -267,6 +273,48 @@ function installInput() {
   });
 }
 
+function deliverFetch(id, ok, bytes) {
+  const pointer = api.aur_alloc(Math.max(1, bytes.length));
+  try {
+    new Uint8Array(api.memory.buffer, pointer, bytes.length).set(bytes);
+    api.aurora_fetch_result(id, ok ? 1 : 0, pointer, bytes.length);
+  } finally {
+    api.aur_free(pointer, Math.max(1, bytes.length));
+  }
+  dirty = true;
+}
+
+// The Rust core asks for a page, stylesheet, or image; this function performs
+// the only network access in the system. A CORS, TLS, offline, or HTTP failure
+// is delivered as a reason, so the core can show its error page.
+function hostFetch(id, pointer, length) {
+  let url = "";
+  try {
+    url = decoder.decode(new Uint8Array(api.memory.buffer, pointer, length));
+    // A local site uses relative paths; resolve them against the preview URL
+    // first, then allow only the two network schemes.
+    const absolute = new URL(url, window.location.href).href;
+    if (!/^https?:/i.test(absolute)) throw new Error("Only http and https addresses can be fetched");
+    fetch(absolute, { credentials: "same-origin", redirect: "follow" })
+      .then(async function (response) {
+        if (!response.ok) {
+          throw new Error("HTTP " + response.status + " " + response.statusText);
+        }
+        const body = new Uint8Array(await response.arrayBuffer());
+        deliverFetch(id, true, body);
+      })
+      .catch(function (error) {
+        const reason = error instanceof TypeError
+          ? "Failed to fetch (network, CORS, TLS, DNS, or offline)"
+          : (error && error.message) || "Failed to fetch (network, CORS, TLS, DNS, or offline)";
+        deliverFetch(id, false, encoder.encode(reason));
+      });
+  } catch (error) {
+    const reason = (error && error.message) || "Invalid address";
+    deliverFetch(id, false, encoder.encode(reason));
+  }
+}
+
 async function start() {
   try {
     resize();
@@ -274,9 +322,10 @@ async function start() {
     // browser or CDN cache. It is still the same local file.
     const response = await fetch("aurora.wasm?v=" + ASSET_VERSION);
     if (!response.ok) throw new Error("HTTP " + response.status);
-    const module = await WebAssembly.instantiate(await response.arrayBuffer(), {});
+    const imports = { env: { host_fetch: hostFetch } };
+    const module = await WebAssembly.instantiate(await response.arrayBuffer(), imports);
     api = module.instance.exports;
-    for (const name of ["desktop_init", "desktop_tick", "desktop_render", "desktop_pointer", "desktop_key", "desktop_animating", "desktop_status_json"]) {
+    for (const name of ["desktop_init", "desktop_tick", "desktop_render", "desktop_pointer", "desktop_key", "desktop_animating", "desktop_status_json", "desktop_browser_open", "aurora_fetch_result"]) {
       if (typeof api[name] !== "function") throw new Error("the module is missing " + name + "; run make preview");
     }
     api.desktop_init(canvas.width, canvas.height);
@@ -309,6 +358,12 @@ window.__wsmo = {
   },
   ready: function () {
     return started;
+  },
+  animating: function () {
+    return api ? api.desktop_animating() : 0;
+  },
+  drawTimes: function () {
+    return drawTimes.slice();
   }
 };
 

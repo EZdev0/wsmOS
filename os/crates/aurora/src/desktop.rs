@@ -13,7 +13,7 @@ use crate::apps;
 use crate::browser::Page;
 use crate::raster::Framebuffer;
 use crate::theme::{Theme, Wallpaper};
-use crate::ui_text::{self, body, head, small, title};
+use crate::ui_text::{self, body, doc_small, head, small, title};
 use alloc::format;
 use alloc::string::{String, ToString};
 
@@ -228,6 +228,8 @@ pub struct Shell {
     pub launcher_enter: u8,
     /// Hovered dock slot, if any.
     pub hover: Option<usize>,
+    /// 0-100 lift and tooltip fade for the hovered dock slot.
+    pub hover_progress: u8,
     /// Hovered launcher card, if any.
     pub menu_hover: Option<usize>,
     /// True when every subsystem is constructed. Set by the session, read by
@@ -244,6 +246,7 @@ impl Shell {
             enter: 0,
             launcher_enter: 0,
             hover: None,
+            hover_progress: 0,
             menu_hover: None,
             ready: true,
             time_ms: 0,
@@ -256,6 +259,7 @@ impl Shell {
             enter: 100,
             launcher_enter: 100,
             hover: None,
+            hover_progress: 100,
             menu_hover: None,
             ready: true,
             time_ms: 0,
@@ -274,6 +278,36 @@ pub struct WindowView<'a> {
     pub content: Option<&'a Page>,
     pub scroll: i32,
     pub enter: u8,
+    /// 0-100 focus-raise fade; the shadow grows with it.
+    pub focus: u8,
+}
+
+/// A closing or minimising window card, already interpolated by the session.
+pub struct GhostView<'a> {
+    pub label: &'a str,
+    pub rect: Rect,
+    pub alpha: u8,
+}
+
+/// A toast sliding in from the right; `out` fades it away after the hold.
+pub struct ToastView<'a> {
+    pub text: &'a str,
+    pub enter: u8,
+    pub out: u8,
+}
+
+/// Browser state the compositor paints above the document. It never fetches
+/// or scrolls anything; the session owns that state.
+pub struct BrowserChrome<'a> {
+    pub url: &'a str,
+    pub phase: &'a str,
+    pub error: &'a str,
+    pub focus: bool,
+    pub back: bool,
+    pub forward: bool,
+    pub loading: bool,
+    pub progress: u8,
+    pub caret: bool,
 }
 
 pub struct Session<'a> {
@@ -287,6 +321,9 @@ pub struct Session<'a> {
     /// Wall clock in `HH:MM`. The host supplies local time; the kernel passes
     /// `None`, because it has no RTC driver and shows uptime instead.
     pub clock: Option<&'a str>,
+    pub browser: Option<BrowserChrome<'a>>,
+    pub ghosts: &'a [GhostView<'a>],
+    pub toast: Option<ToastView<'a>>,
     pub shell: Shell,
 }
 
@@ -296,7 +333,57 @@ impl DesktopRenderer {
     pub const TOPBAR_HEIGHT: i32 = 46;
     pub const WINDOW_TOP: i32 = 58;
     pub const TITLE_HEIGHT: i32 = 38;
+    pub const BROWSER_BAR_HEIGHT: i32 = 44;
     pub const DOCK_HEIGHT: i32 = 66;
+
+    /// Fixed browser toolbar between the title bar and the document.
+    pub fn browser_bar_rect(rect: Rect) -> Rect {
+        Rect::new(
+            rect.x + 1,
+            rect.y + Self::TITLE_HEIGHT,
+            (rect.width - 2).max(1),
+            Self::BROWSER_BAR_HEIGHT,
+        )
+    }
+
+    pub fn browser_content_rect(rect: Rect) -> Rect {
+        let bar = Self::browser_bar_rect(rect);
+        Rect {
+            x: rect.x + 1,
+            y: bar.bottom(),
+            width: (rect.width - 2).max(1),
+            height: (rect.bottom() - bar.bottom()).max(1),
+        }
+    }
+
+    fn browser_button(rect: Rect, offset: i32) -> Rect {
+        let bar = Self::browser_bar_rect(rect);
+        Rect::new(bar.x + 8 + offset, bar.y + 8, 28, 28)
+    }
+
+    pub fn browser_back_rect(rect: Rect) -> Rect {
+        Self::browser_button(rect, 0)
+    }
+
+    pub fn browser_forward_rect(rect: Rect) -> Rect {
+        Self::browser_button(rect, 34)
+    }
+
+    pub fn browser_reload_rect(rect: Rect) -> Rect {
+        Self::browser_button(rect, 68)
+    }
+
+    pub fn browser_go_rect(rect: Rect) -> Rect {
+        let bar = Self::browser_bar_rect(rect);
+        Rect::new(bar.right() - 54, bar.y + 7, 44, 30)
+    }
+
+    pub fn browser_address_rect(rect: Rect) -> Rect {
+        let bar = Self::browser_bar_rect(rect);
+        let left = bar.x + 104;
+        let right = Self::browser_go_rect(rect).x - 8;
+        Rect::new(left, bar.y + 7, (right - left).max(40), 30)
+    }
     pub const DOCK_BOTTOM: i32 = 16;
 
     /// Usable window area between the top bar and the dock.
@@ -465,10 +552,18 @@ impl DesktopRenderer {
         )
     }
 
+    /// Quadratic ease-out for every short window and launcher motion.
+    /// Integer maths keeps it identical in the kernel and the browser.
+    pub fn ease_out(percent: u8) -> i32 {
+        let t = percent.min(100) as i32;
+        let inverse = 100 - t;
+        100 - inverse * inverse / 100
+    }
+
     /// The opening animation shrinks a window around its centre and lifts it
     /// into place. Pure integer geometry, so it is testable.
     pub fn window_motion_rect(rect: Rect, enter: u8) -> Rect {
-        let progress = enter.min(100) as i32;
+        let progress = Self::ease_out(enter);
         if progress >= 100 {
             return rect;
         }
@@ -486,40 +581,77 @@ impl DesktopRenderer {
     pub fn render(target: &mut Framebuffer, session: Session) {
         target.reset_clip();
         target.clear(0x060a07);
-        Self::paint_backdrop(target, session.theme, session.status.animation_frame);
+        // With the launcher open (or closing), the dim and blur cover the
+        // wallpaper detail. Painting the flat gradient only saves the glow and
+        // constellation work on every animation frame.
+        Self::paint_backdrop(
+            target,
+            session.theme,
+            session.status.animation_frame,
+            session.launcher.is_none(),
+        );
         Self::paint_icons(target, &session);
         for window in session.windows {
             if window.minimized {
                 continue;
             }
             let focused = session.focused == Some(window.id);
-            Self::paint_window(target, window, session.theme, focused);
+            let browser = if window.app == DesktopApp::Browser {
+                session.browser.as_ref()
+            } else {
+                None
+            };
+            Self::paint_window(target, window, session.theme, focused, browser);
         }
         Self::paint_topbar(target, &session);
         Self::paint_dock(target, &session);
+        for ghost in session.ghosts {
+            Self::paint_ghost(target, ghost);
+        }
         if let Some(results) = session.launcher {
             Self::paint_launcher(target, &session, results);
         }
+        if let Some(toast) = &session.toast {
+            Self::paint_toast(target, toast, session.theme);
+        }
         if session.shell.phase != ShellPhase::Desktop {
+            if session.shell.phase == ShellPhase::Entering {
+                let veil = (100 - session.shell.enter.min(100) as i32) * 3 / 2;
+                target.blend_rect(
+                    0,
+                    0,
+                    target.width,
+                    target.height,
+                    0xf6f7f4,
+                    veil.clamp(0, 150) as u8,
+                );
+            }
             Self::paint_boot(target, &session);
         }
     }
 
     // ------------------------------------------------------------- backdrop
 
-    fn paint_backdrop(target: &mut Framebuffer, theme: Theme, frame: u64) {
+    fn paint_backdrop(target: &mut Framebuffer, theme: Theme, frame: u64, detail: bool) {
         let height = target.height.max(1);
-        for y in 0..height {
+        // Four-row strips keep the same gradient at a quarter of the calls.
+        let mut y = 0;
+        while y < height {
             let t = ((y as i64 * 255) / height as i64) as u8;
+            let rows = (height - y).min(4);
             target.fill_rect(
                 0,
                 y,
                 target.width,
-                1,
+                rows,
                 mix(theme.wallpaper.top(), theme.wallpaper.bottom(), t),
             );
+            y += rows;
         }
 
+        if !detail {
+            return;
+        }
         let accent = theme.accent_rgb();
         match theme.wallpaper {
             Wallpaper::Field => {
@@ -609,10 +741,15 @@ impl DesktopRenderer {
 
     fn soft_disc(target: &mut Framebuffer, cx: i32, cy: i32, radius: i32, color: u32, alpha: u8) {
         let radius = radius.max(1);
-        for row in -radius..=radius {
+        // The glow is very low alpha; four-row spans are visually identical
+        // and keep the wallpaper well inside one frame budget.
+        let mut row = -radius;
+        while row <= radius {
             let remaining = radius * radius - row * row;
             let span = isqrt(remaining as u32) as i32;
-            target.blend_rect(cx - span, cy + row, span * 2, 1, color, alpha);
+            let rows = (radius - row + 1).min(4);
+            target.blend_rect(cx - span, cy + row, span * 2, rows, color, alpha);
+            row += rows;
         }
     }
 
@@ -799,7 +936,12 @@ impl DesktopRenderer {
             let running = session.windows.iter().any(|w| w.app == app);
             let active = focused_app == Some(app);
             let hovered = session.shell.hover == Some(index);
-            let lift = if hovered { 5 } else { 0 };
+            let lift = if hovered {
+                5 * session.shell.hover_progress.min(100) as i32 / 100
+            } else {
+                0
+            };
+            let pulse = 190 + (session.shell.time_ms / 8 % 56) as u8;
             let tile = if slot_width < 74 { 40 } else { 42 };
             let tile_x = slot_x + (slot_width - tile) / 2;
             let tile_y = dock.y + 8 - lift;
@@ -852,7 +994,7 @@ impl DesktopRenderer {
                     dot,
                     dot,
                     accent,
-                    230,
+                    pulse,
                 );
             }
             if hovered && session.launcher.is_none() {
@@ -870,7 +1012,7 @@ impl DesktopRenderer {
                     pill_y + 15,
                     label,
                     0xffffff,
-                    220,
+                    (220 * session.shell.hover_progress.min(100) as u32 / 100) as u8,
                 );
             }
         }
@@ -878,7 +1020,13 @@ impl DesktopRenderer {
 
     // -------------------------------------------------------------- windows
 
-    fn paint_window(target: &mut Framebuffer, window: &WindowView, theme: Theme, focused: bool) {
+    fn paint_window(
+        target: &mut Framebuffer,
+        window: &WindowView,
+        theme: Theme,
+        focused: bool,
+        browser: Option<&BrowserChrome>,
+    ) {
         let rect = Self::window_motion_rect(window.rect, window.enter);
         let accent = window.app.accent(theme);
         if rect.width < 10 || rect.height < 10 {
@@ -899,14 +1047,28 @@ impl DesktopRenderer {
         );
 
         // Wide soft shadow: three low-alpha layers blend into one falloff.
+        // Focus raise grows the shadow over 140 ms instead of snapping it.
+        let raise = if focused {
+            window.focus.min(100) as i32
+        } else {
+            0
+        };
         for (offset, alpha, grow) in [(18, 22, 4), (10, 38, 2), (3, 62, 0)] {
-            fill_round(
-                target,
-                rect.x - grow,
-                rect.y + offset,
-                rect.width + grow * 2,
-                rect.height + grow,
-                radius + grow,
+            // The window body covers the middle of each shadow layer. Paint
+            // only the visible left, right and bottom bands; this is the same
+            // soft falloff for a small fraction of the blends.
+            let alpha = (alpha + alpha * raise / 180) as u8;
+            let left = rect.x - grow;
+            let top = rect.y + offset - raise / 50;
+            let width = rect.width + grow * 2;
+            let height = rect.height + grow + raise / 50;
+            target.blend_rect(left, top, grow, height, 0x000000, alpha);
+            target.blend_rect(rect.right(), top, grow, height, 0x000000, alpha);
+            target.blend_rect(
+                left,
+                rect.bottom(),
+                width,
+                (offset + grow - raise / 50).max(1),
                 0x000000,
                 alpha,
             );
@@ -984,7 +1146,14 @@ impl DesktopRenderer {
             fill_circle(target, x, dot_y, 6, 0x000000, 22);
         }
 
-        let content = content_rect(rect);
+        let content = if window.app == DesktopApp::Browser && browser.is_some() {
+            if let Some(chrome) = browser {
+                Self::paint_browser_bar(target, rect, chrome, theme, focused);
+            }
+            Self::browser_content_rect(rect)
+        } else {
+            content_rect(rect)
+        };
         target.fill_rect(
             content.x,
             content.y,
@@ -1043,6 +1212,118 @@ impl DesktopRenderer {
         }
     }
 
+    fn paint_browser_bar(
+        target: &mut Framebuffer,
+        rect: Rect,
+        chrome: &BrowserChrome,
+        theme: Theme,
+        focused: bool,
+    ) {
+        let bar = Self::browser_bar_rect(rect);
+        let accent = theme.accent_rgb();
+        target.fill_rect(bar.x, bar.y, bar.width, bar.height, COLOR_CREAM);
+        target.blend_rect(bar.x, bar.bottom() - 1, bar.width, 1, 0x1b241e, 20);
+
+        let buttons = [
+            (Self::browser_back_rect(rect), "<", chrome.back),
+            (Self::browser_forward_rect(rect), ">", chrome.forward),
+            (Self::browser_reload_rect(rect), "R", true),
+        ];
+        for (button, glyph, enabled) in buttons {
+            fill_round(
+                target,
+                button.x,
+                button.y,
+                button.width,
+                button.height,
+                9,
+                0xeef0e8,
+                255,
+            );
+            ui_text::draw_centered(
+                target,
+                body(),
+                button.x,
+                button.width,
+                button.y + 19,
+                glyph,
+                if enabled { COLOR_INK } else { 0xa9afa6 },
+                255,
+            );
+        }
+
+        let field = Self::browser_address_rect(rect);
+        fill_round(
+            target,
+            field.x,
+            field.y,
+            field.width,
+            field.height,
+            10,
+            0xffffff,
+            255,
+        );
+        let border = if chrome.phase == "error" {
+            0x9b4b3f
+        } else if chrome.focus {
+            accent
+        } else {
+            0xd7dccf
+        };
+        stroke_round(
+            target,
+            field.x,
+            field.y,
+            field.width,
+            field.height,
+            10,
+            border,
+            if chrome.focus { 220 } else { 255 },
+        );
+        let placeholder = chrome.url.is_empty();
+        let text = if placeholder {
+            "Enter an address..."
+        } else {
+            chrome.url
+        };
+        let clipped = clip_face(doc_small(), text, field.width - 16);
+        ui_text::draw(
+            target,
+            doc_small(),
+            field.x + 8,
+            field.y + 20,
+            &clipped,
+            if placeholder { COLOR_DIM } else { COLOR_INK },
+            255,
+        );
+        if chrome.caret && chrome.focus {
+            let caret_x = field.x + 8 + ui_text::width(doc_small(), &clipped);
+            target.fill_rect(caret_x, field.y + 8, 1, 14, accent);
+        }
+
+        let go = Self::browser_go_rect(rect);
+        fill_round(target, go.x, go.y, go.width, go.height, 9, accent, 255);
+        ui_text::draw_centered(
+            target,
+            body(),
+            go.x,
+            go.width,
+            go.y + 19,
+            "Go",
+            COLOR_INK,
+            255,
+        );
+
+        if chrome.loading {
+            let progress = chrome.progress.min(100) as i32;
+            let width = (field.width * progress / 100).max(2);
+            target.fill_rect(field.x, field.bottom() - 2, width, 2, accent);
+        }
+        if focused {
+            target.blend_rect(bar.x, bar.y, bar.width, 1, 0xffffff, 14);
+        }
+    }
+
     /// Restore one bottom corner square outside the frame's round outline.
     fn restore_corner(
         target: &mut Framebuffer,
@@ -1090,15 +1371,143 @@ impl DesktopRenderer {
         }
     }
 
+    /// Average the pixels behind the launcher panel in 6 px blocks. This is a
+    /// real backdrop blur, not a second translucent layer; with reduced motion
+    /// the shell skips it and paints the dim only.
+    fn blur_backdrop(target: &mut Framebuffer, rect: Rect) {
+        let step = 8;
+        let left = rect.x.max(0);
+        let top = rect.y.max(0);
+        let right = rect.right().min(target.width);
+        let bottom = rect.bottom().min(target.height);
+        for block_y in (top..bottom).step_by(step as usize) {
+            for block_x in (left..right).step_by(step as usize) {
+                let mut r = 0u32;
+                let mut g = 0u32;
+                let mut b = 0u32;
+                let mut count = 0u32;
+                // Four corner samples per block are enough for a heavy
+                // launcher blur and cut reads by sixteen compared with a full
+                // average.
+                for (y, x) in [
+                    (block_y, block_x),
+                    (block_y, (block_x + step - 1).min(right - 1)),
+                    ((block_y + step - 1).min(bottom - 1), block_x),
+                    (
+                        (block_y + step - 1).min(bottom - 1),
+                        (block_x + step - 1).min(right - 1),
+                    ),
+                ] {
+                    let pixel = target.pixels[(y * target.width + x) as usize];
+                    r += (pixel >> 16) & 0xff;
+                    g += (pixel >> 8) & 0xff;
+                    b += pixel & 0xff;
+                    count += 1;
+                }
+                if count == 0 {
+                    continue;
+                }
+                let color = ((r / count) << 16) | ((g / count) << 8) | (b / count);
+                for y in block_y..(block_y + step).min(bottom) {
+                    for x in block_x..(block_x + step).min(right) {
+                        target.pixels[(y * target.width + x) as usize] = color;
+                    }
+                }
+            }
+        }
+    }
+
+    fn paint_ghost(target: &mut Framebuffer, ghost: &GhostView) {
+        let rect = ghost.rect;
+        if rect.width < 6 || rect.height < 6 {
+            return;
+        }
+        let alpha = ghost.alpha;
+        fill_round(
+            target,
+            rect.x,
+            rect.y + 10,
+            rect.width,
+            rect.height,
+            14,
+            0x000000,
+            alpha / 3,
+        );
+        fill_round(
+            target,
+            rect.x,
+            rect.y,
+            rect.width,
+            rect.height,
+            14,
+            COLOR_CREAM,
+            alpha,
+        );
+        stroke_round(
+            target,
+            rect.x,
+            rect.y,
+            rect.width,
+            rect.height,
+            14,
+            0x1b241e,
+            alpha / 5,
+        );
+        if rect.width > 90 && rect.height > 40 {
+            let label = clip_face(body(), ghost.label, rect.width - 20);
+            ui_text::draw_centered(
+                target,
+                body(),
+                rect.x,
+                rect.width,
+                rect.y + rect.height / 2 + 4,
+                &label,
+                COLOR_INK,
+                alpha,
+            );
+        }
+    }
+
+    fn paint_toast(target: &mut Framebuffer, toast: &ToastView, theme: Theme) {
+        let width = 300.min(target.width - 24).max(120);
+        let slide = (100 - toast.enter.min(100) as i32) * width / 100;
+        let x = target.width - width - 12 + slide;
+        let y = Self::TOPBAR_HEIGHT + 14;
+        let alpha = if toast.out > 0 {
+            255 * (100 - toast.out.min(100) as i32) / 100
+        } else {
+            255 * toast.enter.min(100) as i32 / 100
+        }
+        .clamp(0, 255) as u8;
+        if alpha == 0 {
+            return;
+        }
+        fill_round(target, x, y, width, 46, 12, 0x101a13, alpha);
+        stroke_round(target, x, y, width, 46, 12, 0xffffff, alpha / 6);
+        target.blend_rect(x + 14, y + 21, 5, 5, theme.accent_rgb(), alpha);
+        let label = clip_face(doc_small(), toast.text, width - 36);
+        ui_text::draw(target, doc_small(), x + 26, y + 28, &label, 0xffffff, alpha);
+    }
+
     // ------------------------------------------------------------- launcher
 
     fn paint_launcher(target: &mut Framebuffer, session: &Session, results: &[DesktopApp]) {
         let enter = session.shell.launcher_enter.min(100) as i32;
-        let dim = 40 + enter * 80 / 100;
-        target.blend_rect(0, 0, target.width, target.height, 0x020503, dim as u8);
-
         let mut panel = Self::launcher_rect(target.width, target.height, results.len());
         panel.y += (100 - enter) * 10 / 100;
+        if enter > 0 && session.theme.motion {
+            Self::blur_backdrop(
+                target,
+                Rect::new(
+                    panel.x - 12,
+                    panel.y - 12,
+                    panel.width + 24,
+                    panel.height + 24,
+                ),
+            );
+        }
+        let dim = 40 + enter * 80 / 100;
+        target.blend_rect(0, 0, target.width, target.height, 0x020503, dim as u8);
         fill_round(
             target,
             panel.x,
@@ -1117,7 +1526,7 @@ impl DesktopRenderer {
             panel.height,
             22,
             COLOR_PANEL,
-            255,
+            238,
         );
         stroke_round(
             target,
@@ -2192,6 +2601,7 @@ mod tests {
             content: Some(page),
             scroll: 0,
             enter: 100,
+            focus: 100,
         }]
     }
 
@@ -2232,6 +2642,9 @@ mod tests {
                 launcher_query: "",
                 status: status(),
                 clock: None,
+                browser: None,
+                ghosts: &[],
+                toast: None,
                 shell: Shell::desktop(),
             },
         );
@@ -2255,6 +2668,9 @@ mod tests {
                     launcher_query: "",
                     status: status(),
                     clock: None,
+                    browser: None,
+                    ghosts: &[],
+                    toast: None,
                     shell,
                 },
             );
@@ -2282,8 +2698,8 @@ mod tests {
     fn backdrop_animation_changes_framebuffer() {
         let mut first = Framebuffer::new(320, 240);
         let mut second = Framebuffer::new(320, 240);
-        DesktopRenderer::paint_backdrop(&mut first, Theme::default(), 0);
-        DesktopRenderer::paint_backdrop(&mut second, Theme::default(), 370);
+        DesktopRenderer::paint_backdrop(&mut first, Theme::default(), 0, true);
+        DesktopRenderer::paint_backdrop(&mut second, Theme::default(), 370, true);
         assert_ne!(first.pixels, second.pixels);
     }
 
@@ -2295,8 +2711,8 @@ mod tests {
             motion: false,
             ..Theme::default()
         };
-        DesktopRenderer::paint_backdrop(&mut first, theme, 0);
-        DesktopRenderer::paint_backdrop(&mut second, theme, 370);
+        DesktopRenderer::paint_backdrop(&mut first, theme, 0, true);
+        DesktopRenderer::paint_backdrop(&mut second, theme, 370, true);
         assert_eq!(first.pixels, second.pixels);
     }
 
@@ -2323,6 +2739,9 @@ mod tests {
                     launcher_query: "term",
                     status: status(),
                     clock: None,
+                    browser: None,
+                    ghosts: &[],
+                    toast: None,
                     shell: Shell::desktop(),
                 },
             );

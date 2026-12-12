@@ -37,6 +37,9 @@ pub struct Compound {
     pub last_child: bool,
     pub root: bool,
     pub link: bool,
+    /// The element is under the pointer. Matched only when the caller supplies
+    /// the same node as the hovered one.
+    pub hover: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -339,6 +342,7 @@ pub fn parse_selector(s: &str) -> Option<Selector> {
                         "last-child" => cur.last_child = true,
                         "root" => cur.root = true,
                         "link" | "any-link" => cur.link = true,
+                        "hover" => cur.hover = true,
                         _ => never = true,
                     }
                 }
@@ -367,7 +371,11 @@ impl Selector {
                 a += 1;
             }
             b += (p.classes.len() + p.attrs.len()) as u32;
-            b += (p.first_child as u32) + (p.last_child as u32) + (p.link as u32) + (p.root as u32);
+            b += (p.first_child as u32)
+                + (p.last_child as u32)
+                + (p.link as u32)
+                + (p.root as u32)
+                + (p.hover as u32);
             if p.tag.is_some() {
                 c += 1;
             }
@@ -376,14 +384,32 @@ impl Selector {
     }
 
     pub fn matches(&self, doc: &Document, node: NodeId) -> bool {
+        self.matches_with_hover(doc, node, None)
+    }
+
+    /// Match with an optional hovered element. Only the hovered node's own
+    /// compound can satisfy a `:hover` pseudo-class; an ancestor hovered rule
+    /// still works because its compound is checked against the same node.
+    pub fn matches_with_hover(
+        &self,
+        doc: &Document,
+        node: NodeId,
+        hovered: Option<NodeId>,
+    ) -> bool {
         if self.never {
             return false;
         }
-        self.match_from(doc, self.parts.len() - 1, node)
+        self.match_from(doc, self.parts.len() - 1, node, hovered)
     }
 
-    fn match_from(&self, doc: &Document, idx: usize, node: NodeId) -> bool {
-        if !compound_matches(&self.parts[idx].1, doc, node) {
+    fn match_from(
+        &self,
+        doc: &Document,
+        idx: usize,
+        node: NodeId,
+        hovered: Option<NodeId>,
+    ) -> bool {
+        if !compound_matches(&self.parts[idx].1, doc, node, hovered) {
             return false;
         }
         if idx == 0 {
@@ -391,13 +417,13 @@ impl Selector {
         }
         match self.parts[idx].0 {
             Comb::Child => match doc.parent(node) {
-                Some(p) if doc.tag(p).is_some() => self.match_from(doc, idx - 1, p),
+                Some(p) if doc.tag(p).is_some() => self.match_from(doc, idx - 1, p, hovered),
                 _ => false,
             },
             Comb::Descendant => {
                 let mut cur = doc.parent(node);
                 while let Some(p) = cur {
-                    if doc.tag(p).is_some() && self.match_from(doc, idx - 1, p) {
+                    if doc.tag(p).is_some() && self.match_from(doc, idx - 1, p, hovered) {
                         return true;
                     }
                     cur = doc.parent(p);
@@ -408,7 +434,7 @@ impl Selector {
     }
 }
 
-fn compound_matches(c: &Compound, doc: &Document, node: NodeId) -> bool {
+fn compound_matches(c: &Compound, doc: &Document, node: NodeId, hovered: Option<NodeId>) -> bool {
     let tag = match doc.tag(node) {
         Some(t) => t,
         None => return false,
@@ -476,6 +502,9 @@ fn compound_matches(c: &Compound, doc: &Document, node: NodeId) -> bool {
     if c.link && !(tag == "a" && doc.attr(node, "href").is_some()) {
         return false;
     }
+    if c.hover && hovered != Some(node) {
+        return false;
+    }
     true
 }
 
@@ -528,6 +557,21 @@ mod tests {
         assert!(!m("a::before", as_[0]));
         assert!(!m("li + li", lis[1]));
         assert!(m("*", lis[0]));
+    }
+
+    #[test]
+    fn hover_matches_only_the_hovered_node() {
+        let doc = Document::parse("<div><a href=u>l</a><a href=v>m</a></div>");
+        let links = doc.find_all("a");
+        let div = doc.find_all("div")[0];
+        let hover = parse_selector("a:hover").unwrap();
+        assert!(!hover.matches(&doc, links[0]));
+        assert!(hover.matches_with_hover(&doc, links[0], Some(links[0])));
+        assert!(!hover.matches_with_hover(&doc, links[1], Some(links[0])));
+        let nested = parse_selector("div:hover a").unwrap();
+        assert!(nested.matches_with_hover(&doc, links[0], Some(div)));
+        assert!(!nested.matches_with_hover(&doc, links[0], Some(links[0])));
+        assert!(hover.specificity() > parse_selector("a").unwrap().specificity());
     }
 
     #[test]

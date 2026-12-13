@@ -325,6 +325,9 @@ pub struct Session<'a> {
     pub ghosts: &'a [GhostView<'a>],
     pub toast: Option<ToastView<'a>>,
     pub shell: Shell,
+    /// Desktop frame captured before the launcher opened. When present, the
+    /// compositor reuses it instead of painting the whole desktop again.
+    pub backdrop: Option<&'a Framebuffer>,
 }
 
 pub struct DesktopRenderer;
@@ -580,39 +583,42 @@ impl DesktopRenderer {
 
     pub fn render(target: &mut Framebuffer, session: Session) {
         target.reset_clip();
-        target.clear(0x060a07);
-        // With the launcher open (or closing), the dim and blur cover the
-        // wallpaper detail. Painting the flat gradient only saves the glow and
-        // constellation work on every animation frame.
-        Self::paint_backdrop(
-            target,
-            session.theme,
-            session.status.animation_frame,
-            session.launcher.is_none(),
-        );
-        Self::paint_icons(target, &session);
-        for window in session.windows {
-            if window.minimized {
-                continue;
+        if let Some(backdrop) = session.backdrop {
+            // The launcher animation only moves the dim, blur, and panel over
+            // a still desktop, so reuse that desktop instead of repainting it.
+            target.copy_from(backdrop);
+        } else {
+            target.clear(0x060a07);
+            Self::paint_backdrop(
+                target,
+                session.theme,
+                session.status.animation_frame,
+                session.launcher.is_none(),
+            );
+            Self::paint_icons(target, &session);
+            for window in session.windows {
+                if window.minimized {
+                    continue;
+                }
+                let focused = session.focused == Some(window.id);
+                let browser = if window.app == DesktopApp::Browser {
+                    session.browser.as_ref()
+                } else {
+                    None
+                };
+                Self::paint_window(target, window, session.theme, focused, browser);
             }
-            let focused = session.focused == Some(window.id);
-            let browser = if window.app == DesktopApp::Browser {
-                session.browser.as_ref()
-            } else {
-                None
-            };
-            Self::paint_window(target, window, session.theme, focused, browser);
-        }
-        Self::paint_topbar(target, &session);
-        Self::paint_dock(target, &session);
-        for ghost in session.ghosts {
-            Self::paint_ghost(target, ghost);
+            Self::paint_topbar(target, &session);
+            Self::paint_dock(target, &session);
+            for ghost in session.ghosts {
+                Self::paint_ghost(target, ghost);
+            }
+            if let Some(toast) = &session.toast {
+                Self::paint_toast(target, toast, session.theme);
+            }
         }
         if let Some(results) = session.launcher {
             Self::paint_launcher(target, &session, results);
-        }
-        if let Some(toast) = &session.toast {
-            Self::paint_toast(target, toast, session.theme);
         }
         if session.shell.phase != ShellPhase::Desktop {
             if session.shell.phase == ShellPhase::Entering {
@@ -1371,9 +1377,37 @@ impl DesktopRenderer {
         }
     }
 
-    /// Average the pixels behind the launcher panel in 6 px blocks. This is a
+    /// Average the pixels behind the launcher panel in 8 px blocks. This is a
     /// real backdrop blur, not a second translucent layer; with reduced motion
     /// the shell skips it and paints the dim only.
+    fn dim_outside(target: &mut Framebuffer, panel: Rect, alpha: u8) {
+        if alpha == 0 {
+            return;
+        }
+        let top = panel.y.clamp(0, target.height);
+        let bottom = panel.bottom().clamp(0, target.height);
+        target.blend_rect_table(0, 0, target.width, top, 0x020503, alpha);
+        target.blend_rect_table(
+            0,
+            bottom,
+            target.width,
+            target.height - bottom,
+            0x020503,
+            alpha,
+        );
+        let left = panel.x.clamp(0, target.width);
+        let right = panel.right().clamp(0, target.width);
+        target.blend_rect_table(0, top, left, bottom - top, 0x020503, alpha);
+        target.blend_rect_table(
+            right,
+            top,
+            target.width - right,
+            bottom - top,
+            0x020503,
+            alpha,
+        );
+    }
+
     fn blur_backdrop(target: &mut Framebuffer, rect: Rect) {
         let step = 8;
         let left = rect.x.max(0);
@@ -1408,10 +1442,11 @@ impl DesktopRenderer {
                     continue;
                 }
                 let color = ((r / count) << 16) | ((g / count) << 8) | (b / count);
+                let row_end = (block_x + step).min(right);
                 for y in block_y..(block_y + step).min(bottom) {
-                    for x in block_x..(block_x + step).min(right) {
-                        target.pixels[(y * target.width + x) as usize] = color;
-                    }
+                    let start = (y * target.width + block_x) as usize;
+                    let end = (y * target.width + row_end) as usize;
+                    target.pixels[start..end].fill(color);
                 }
             }
         }
@@ -1499,25 +1534,31 @@ impl DesktopRenderer {
             Self::blur_backdrop(
                 target,
                 Rect::new(
-                    panel.x - 12,
-                    panel.y - 12,
-                    panel.width + 24,
-                    panel.height + 24,
+                    panel.x - 6,
+                    panel.y - 6,
+                    panel.width + 12,
+                    panel.height + 12,
                 ),
             );
         }
         let dim = 40 + enter * 80 / 100;
-        target.blend_rect(0, 0, target.width, target.height, 0x020503, dim as u8);
-        fill_round(
-            target,
-            panel.x,
-            panel.y + 18,
-            panel.width,
-            panel.height,
-            22,
-            0x000000,
-            120,
-        );
+        // The panel is 93% opaque, so a wash under it is invisible. Dimming
+        // only the visible strips saves a full panel of blend work per frame.
+        Self::dim_outside(target, panel, dim as u8);
+        // The drop shadow is soft; hold it until the panel settles so the
+        // opening frames do not pay for a second full-panel blend.
+        if enter >= 100 {
+            fill_round(
+                target,
+                panel.x,
+                panel.y + 18,
+                panel.width,
+                panel.height,
+                22,
+                0x000000,
+                120,
+            );
+        }
         fill_round(
             target,
             panel.x,
@@ -2646,6 +2687,7 @@ mod tests {
                 ghosts: &[],
                 toast: None,
                 shell: Shell::desktop(),
+                backdrop: None,
             },
         );
         assert_eq!(target.get(viewport.x, viewport.y), 0xff0000);
@@ -2672,6 +2714,7 @@ mod tests {
                     ghosts: &[],
                     toast: None,
                     shell,
+                    backdrop: None,
                 },
             );
         };
@@ -2743,6 +2786,7 @@ mod tests {
                     ghosts: &[],
                     toast: None,
                     shell: Shell::desktop(),
+                    backdrop: None,
                 },
             );
         };
@@ -2752,6 +2796,59 @@ mod tests {
         let results = apps::launch_filter("term");
         render(&mut open, Some(&results));
         assert_ne!(closed.pixels, open.pixels);
+    }
+
+    #[test]
+    fn a_cached_backdrop_is_reused_without_repainting_the_desktop() {
+        let page = Page::new("about:test", "<html><body>hi</body></html>");
+        let bounds = DesktopRenderer::window_bounds(640, 480);
+        let windows = view(&page, bounds);
+        let results = apps::launch_filter("term");
+        let mut cache = Framebuffer::new(640, 480);
+        DesktopRenderer::render(
+            &mut cache,
+            Session {
+                windows: &windows,
+                focused: Some(1),
+                theme: Theme::default(),
+                launcher: None,
+                launcher_query: "",
+                status: status(),
+                clock: None,
+                browser: None,
+                ghosts: &[],
+                toast: None,
+                shell: Shell::desktop(),
+                backdrop: None,
+            },
+        );
+        let mut reused = Framebuffer::new(640, 480);
+        DesktopRenderer::render(
+            &mut reused,
+            Session {
+                windows: &windows,
+                focused: Some(1),
+                theme: Theme::default(),
+                launcher: Some(&results),
+                launcher_query: "term",
+                status: status(),
+                clock: None,
+                browser: None,
+                ghosts: &[],
+                toast: None,
+                shell: Shell::desktop(),
+                backdrop: Some(&cache),
+            },
+        );
+        assert_ne!(
+            reused.pixels, cache.pixels,
+            "the launcher overlay is missing"
+        );
+        // The panel itself is opaque enough that a point above it must still
+        // carry the dim wash from the overlay, not the undimmed cached pixel.
+        let top = reused.get(8, DesktopRenderer::TOPBAR_HEIGHT + 4);
+        let base = cache.get(8, DesktopRenderer::TOPBAR_HEIGHT + 4);
+        assert_ne!(top, base, "the cached backdrop was not dimmed");
     }
 
     #[test]

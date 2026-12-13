@@ -24,6 +24,16 @@ impl Framebuffer {
         }
     }
 
+    /// Replace this framebuffer with a copy of `source`. The allocation is
+    /// reused, so a steady animation does not allocate a frame per tick.
+    pub fn copy_from(&mut self, source: &Framebuffer) {
+        self.width = source.width;
+        self.height = source.height;
+        self.pixels.clear();
+        self.pixels.extend_from_slice(&source.pixels);
+        self.clip = [0, 0, self.width, self.height];
+    }
+
     pub fn resize(&mut self, width: i32, height: i32) {
         let (w, h) = (width.max(1), height.max(1));
         if w != self.width || h != self.height {
@@ -53,9 +63,7 @@ impl Framebuffer {
     }
 
     pub fn clear(&mut self, color: u32) {
-        for p in self.pixels.iter_mut() {
-            *p = color;
-        }
+        self.pixels.fill(color);
     }
 
     /// Fill a rectangle, clipped to the framebuffer and the active clip.
@@ -70,9 +78,7 @@ impl Framebuffer {
         for row in y0..y1 {
             let start = (row * self.width + x0) as usize;
             let end = (row * self.width + x1) as usize;
-            for p in &mut self.pixels[start..end] {
-                *p = color;
-            }
+            self.pixels[start..end].fill(color);
         }
     }
 
@@ -117,7 +123,9 @@ impl Framebuffer {
         for shift in [16, 8, 0] {
             let source = (color >> shift) & 0xff;
             let backdrop = (destination >> shift) & 0xff;
-            result |= ((source * a + backdrop * inverse) / 255) << shift;
+            // Exact `sum / 255` without an integer division per channel.
+            let sum = source * a + backdrop * inverse;
+            result |= (((sum + (sum >> 8) + 1) >> 8) << shift) & 0xff_ffff;
         }
         self.pixels[index] = result;
     }
@@ -145,9 +153,57 @@ impl Framebuffer {
                 for shift in [16, 8, 0] {
                     let source = (color >> shift) & 0xff;
                     let backdrop = (*pixel >> shift) & 0xff;
-                    result |= ((source * a + backdrop * inverse) / 255) << shift;
+                    // Exact `sum / 255` without an integer division per channel.
+                    let sum = source * a + backdrop * inverse;
+                    result |= (((sum + (sum >> 8) + 1) >> 8) << shift) & 0xff_ffff;
                 }
                 *pixel = result;
+            }
+        }
+    }
+
+    /// Blend a solid rectangle through three 256-entry channel tables. The
+    /// table build is tiny, and the inner loop becomes one lookup per channel.
+    /// Use it for large washes such as the launcher dim.
+    pub fn blend_rect_table(
+        &mut self,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        color: u32,
+        alpha: u8,
+    ) {
+        let x0 = x.max(self.clip[0]);
+        let y0 = y.max(self.clip[1]);
+        let x1 = (x.saturating_add(width)).min(self.clip[2]);
+        let y1 = (y.saturating_add(height)).min(self.clip[3]);
+        if x1 <= x0 || y1 <= y0 || alpha == 0 {
+            return;
+        }
+        if alpha == 255 {
+            self.fill_rect(x, y, width, height, color);
+            return;
+        }
+        let a = alpha as u32;
+        let inverse = 255 - a;
+        let mut tables = [[0u8; 256]; 3];
+        for (table, shift) in tables.iter_mut().zip([16, 8, 0]) {
+            let source = (color >> shift) & 0xff;
+            for (value, entry) in table.iter_mut().enumerate() {
+                let sum = source * a + value as u32 * inverse;
+                *entry = ((sum + (sum >> 8) + 1) >> 8) as u8;
+            }
+        }
+        let (red, green, blue) = (tables[0], tables[1], tables[2]);
+        for row in y0..y1 {
+            let start = (row * self.width + x0) as usize;
+            let end = (row * self.width + x1) as usize;
+            for pixel in &mut self.pixels[start..end] {
+                let value = *pixel;
+                *pixel = ((red[((value >> 16) & 0xff) as usize] as u32) << 16)
+                    | ((green[((value >> 8) & 0xff) as usize] as u32) << 8)
+                    | blue[(value & 0xff) as usize] as u32;
             }
         }
     }
@@ -265,13 +321,12 @@ impl Framebuffer {
 
     /// Convert to RGBA bytes (for HTML canvas `ImageData`).
     pub fn write_rgba(&self, out: &mut Vec<u8>) {
-        out.clear();
-        out.reserve(self.pixels.len() * 4);
-        for &p in &self.pixels {
-            out.push((p >> 16) as u8);
-            out.push((p >> 8) as u8);
-            out.push(p as u8);
-            out.push(0xFF);
+        out.resize(self.pixels.len() * 4, 0);
+        for (pixel, chunk) in self.pixels.iter().zip(out.as_chunks_mut::<4>().0) {
+            chunk[0] = (pixel >> 16) as u8;
+            chunk[1] = (pixel >> 8) as u8;
+            chunk[2] = *pixel as u8;
+            chunk[3] = 0xFF;
         }
     }
 }

@@ -526,6 +526,7 @@ impl Ui {
                 ghosts: &[],
                 toast: None,
                 shell: aurora::desktop::Shell::desktop(),
+                backdrop: None,
             },
         );
         if let Some(display) = &self.display {

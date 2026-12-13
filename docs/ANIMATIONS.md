@@ -25,8 +25,10 @@ quadratic ease-out curve: it moves fast at the start and settles slowly.
 
 The launcher dim uses a dark wash. The blur is real: the compositor averages
 8x8 pixel blocks of the backdrop before it paints the panel. The panel is
-slightly translucent, so the blurred backdrop shows through. When the launcher
-is open the wallpaper detail is skipped, because the dim and blur cover it.
+slightly translucent, so the blurred backdrop shows through. The launcher
+reuses the desktop frame captured before it opened, so each animation frame
+rasterizes the dim, blur, and panel only, not the wallpaper and every window.
+A 256-entry channel table makes the large dim wash one lookup per channel.
 
 `desktop_animating()` also reports the dock hover ramp, so the lift finishes
 before the host returns to its idle repaint cadence.

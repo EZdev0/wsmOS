@@ -212,6 +212,7 @@ pub struct DesktopSession {
     files_preview: Option<(String, String)>,
     pages: [Option<Page>; 10],
     page_widths: [i32; 10],
+    launcher_backdrop: Option<Framebuffer>,
     scroll: i32,
     dirty: bool,
     drag: Option<Drag>,
@@ -286,6 +287,7 @@ impl DesktopSession {
             files_preview: None,
             pages: core::array::from_fn(|_| None),
             page_widths: [0; 10],
+            launcher_backdrop: None,
             scroll: 0,
             dirty: true,
             drag: None,
@@ -683,6 +685,7 @@ impl DesktopSession {
             return;
         }
         self.size = (width, height);
+        self.launcher_backdrop = None;
         let bounds = DesktopRenderer::window_bounds(width, height);
         self.wm.set_bounds(bounds);
         // The kernel keeps a title bar reachable when a window is moved past
@@ -1817,8 +1820,26 @@ impl DesktopSession {
                     ready: self.ready,
                     time_ms: self.boot_elapsed(),
                 },
+                backdrop: if self.launcher && self.stage == ShellPhase::Desktop {
+                    self.launcher_backdrop.as_ref()
+                } else {
+                    None
+                },
             },
         );
+        // Keep the last settled desktop frame ready for the next launcher
+        // opening. The copy reuses its allocation and costs far less than the
+        // wallpaper, windows, and dock repaint it replaces.
+        if !self.launcher && self.stage == ShellPhase::Desktop {
+            match &mut self.launcher_backdrop {
+                Some(cache) => cache.copy_from(target),
+                None => {
+                    let mut cache = Framebuffer::new(target.width, target.height);
+                    cache.copy_from(target);
+                    self.launcher_backdrop = Some(cache);
+                }
+            }
+        }
     }
 
     fn ensure_pages(&mut self) {

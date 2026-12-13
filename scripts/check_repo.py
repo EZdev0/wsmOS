@@ -222,7 +222,8 @@ def check_preview_host(errors: list[str]) -> None:
     """The only inline script allowed in the repository is the preview host.
 
     It is UI glue over the C ABI, not a second implementation. Keep it in one
-    file, keep the module local, and make no network request after load.
+    file. It may fetch the local page, stylesheet, image, and the optional
+    fetch proxy; it must not load a remote script or stylesheet into the shell.
     """
     preview = ROOT / "docs/preview/index.html"
     host = ROOT / PREVIEW_HOST
@@ -241,9 +242,17 @@ def check_preview_host(errors: list[str]) -> None:
             errors.append(f"{PREVIEW_HOST} must define ASSET_VERSION")
         elif script_tag and asset.group(1) != script_tag.group(1):
             errors.append("host.js?v=N and ASSET_VERSION must name the same version")
-        for forbidden in ("XMLHttpRequest", "WebSocket", "https://", "http://"):
+        for forbidden in ("XMLHttpRequest", "WebSocket"):
             if forbidden in script:
-                errors.append(f"{PREVIEW_HOST} must stay offline; found {forbidden}")
+                errors.append(
+                    f"{PREVIEW_HOST} must use fetch or the WebAssembly ABI, not {forbidden}"
+                )
+        # The host may contact the page origin and the documented local proxy.
+        # It must not load executable remote resources into the shell.
+        for remote in re.findall(
+            r"(?:src|href)\s*=\s*[\"'](https?://[^\"']+)[\"']", script
+        ):
+            errors.append(f"{PREVIEW_HOST} must not load a remote asset: {remote}")
     for external in re.findall(r"(?:src|href)=[\"'](https?://[^\"']+)", html):
         if external.endswith(".js") or external.endswith(".css") or external.endswith(".wasm"):
             errors.append(f"docs/preview/index.html must not load remote assets: {external}")

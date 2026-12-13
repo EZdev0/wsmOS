@@ -1,7 +1,7 @@
 # Current status
 
-**Milestone 0.3 - browser, motion, and documentation.** Updated 12 December
-2026.
+**Milestone 0.4 - real pages, image formats, and hostile-input tests.** Updated
+13 December 2026.
 
 The repository builds a Rust x86_64 kernel, a GRUB BIOS ISO, and a Rust
 WebAssembly C-ABI module. QEMU boots the direct Multiboot ELF, the real
@@ -13,6 +13,8 @@ shared core runs the desktop, the browser fetch path, and the animation clock.
 - CI: [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)
 - Testing: [testing matrix](TESTING.md)
 - Browser: [browser notes](BROWSER.md)
+- Fetch proxy: [proxy notes](../tools/proxy/README.md),
+  [security limits](../tools/proxy/SECURITY.md)
 - Animations: [animation notes](ANIMATIONS.md)
 - Boot instructions: [booting](BOOTING.md)
 - Merge evidence: [merge record](MERGE.md), [audit](AUDIT.md)
@@ -22,74 +24,75 @@ shared core runs the desktop, the browser fetch path, and the animation clock.
 ## Build and run
 
 ```sh
-make verify          # format, Clippy, tests, docs, WASM, ISO, QEMU
+make verify          # format, Clippy, tests, docs, proxy, WASM, ISO, QEMU
 make preview         # build the preview module and run the Wasmtime checks
-make preview-browser # drive the host in Chromium (needs Playwright)
+make proxy           # build the Rust fetch proxy
+make preview-browser # app/hostile and proxied-page Chromium suites
 make qemu-test       # direct ELF boot
 make qemu-iso        # GRUB ISO boot
 ```
 
 ## What this milestone adds
 
-- A working Browser app in the shared Rust desktop:
-  - Address field, **Go**, back, forward, reload, loading bar, and error page.
-  - Page history and keyboard control.
-  - A host fetch bridge in `docs/preview/host.js`.
-  - Script stripping. HTML, CSS, links, lists, tables, and BMP images remain.
-  - Real CORS, TLS, offline, and HTTP failure reporting. The window never goes
-    blank.
-- A local three-page site at `docs/preview/site/`:
-  - `index.html`, `page-two.html`, and `page-three.html`.
-  - One shared `style.css`.
-  - Two BMP images and a table.
-  - Linked from the browser start page. No network is needed.
-- Styled page output:
-  - External stylesheets, inline style, class, ID, and descendant selectors.
-  - Colours, backgrounds, borders, radius, padding, margins, font size and
-    weight, line height, alignment, bullets, table cell padding, link hover,
-    and scaled images.
-  - 28/22/17 px heading steps and readable line length on the local site.
-- Complete desktop motion:
-  - Boot fade, window open, close, minimise, maximise, and focus raise.
-  - Dock hover lift with a tooltip and running-app dots.
-  - Launcher open and close with dim and a real backdrop blur.
-  - Toast slide and fade.
-  - Terminal and browser caret blink.
-  - One quadratic ease-out curve and time-based progress.
-  - Reduced motion disables every item.
-- Documentation:
-  - [README](../README.md) with browser and kernel run paths.
-  - [Browser notes](BROWSER.md) with the fetch ABI and limits.
-  - [Animation notes](ANIMATIONS.md) with durations and easing.
-  - This status page, the [testing matrix](TESTING.md), and the
-    [roadmap](ROADMAP.md).
-  - The in-OS Documents app shows the same pages with working navigation.
+- Real pages through the optional Rust fetch proxy:
+  - `/fetch` for documents, `/asset` for stylesheets and images.
+  - Scripts, cookies, event attributes, and `javascript:` URLs are removed.
+  - Relative links, images, stylesheets, and CSS `url()` values are rewritten.
+  - `Access-Control-Allow-Origin: *` removes the CORS limit for the preview.
+  - Public HTTP(S) only, 3 MiB body cap, 10 second timeout, redirect and
+    private-address checks, and a documented DNS-rebinding limit.
+  - The preview works with `?proxy=http://127.0.0.1:8788` and without it.
+- Pure-Rust PNG and JPEG decoding next to BMP:
+  - `zune-png` and `zune-jpeg`, with no C dependency and a clean WASM build.
+  - Header and pixel limits before allocation; a bad image falls back to alt
+    text and cannot fail the page.
+  - CSS `url()` images use the same fetch path.
+- Honest JavaScript handling:
+  - YouTube is blocked before fetch with a clear reason.
+  - Pages with a `<noscript>` gate, app-root marker, or very little text plus
+    scripts show the blocked page.
+  - **Open in your browser** uses a host bridge call during the real input
+    event. **Try again** reloads.
+  - No video is faked. YouTube playback is not possible with this stack.
+- A larger Chromium gate:
+  - Every app opens, uses its main action, resizes, moves, and closes.
+  - Keyboard shortcuts, typing, Escape, Tab, arrows, and focus loss.
+  - Hostile input: empty and 4 KB fields, control characters, invalid UTF-8, a
+    2 KB URL, a 20-step chain, a huge page, a 200-row table, a 5000 px image,
+    rapid clicks, outside clicks, and a drag past the edge.
+  - Peak heap, peak WASM memory, and slowest frame are reported. A frame above
+    33 ms at 1x CPU fails the run.
+- New proof images at 1024x768 and 412x915: a real proxied Debian page, the
+  YouTube blocked page with both actions, the PNG image page, and the proxy
+  status page.
 
 ## Test state
 
 | Layer | Status |
 | --- | --- |
-| Host unit and integration tests | Green under `make verify` |
-| Wasmtime ABI checks | 49 passed under `make wasm` |
-| Chromium host test | Green under `make preview-browser` when Playwright is installed |
+| Host unit and integration tests | 181 passed under `make test` (162 unit + 19 integration) |
+| Wasmtime ABI checks | 53 passed under `make wasm` |
+| Chromium app and hostile suite | 146 checks passed |
+| Chromium proxy and real-page suite | 16 checks passed |
 | QEMU kernel checks | 67 passed with `--app-screenshots` |
+| Rust fetch proxy tests | 13 unit + 10 integration passed |
 | Repository and documentation checks | Green |
 
-The Chromium test covers the browser start page, local site navigation, the
-error page, window and launcher motion, reduced motion, frame cost, and
-5-frame strips. The Wasmtime test covers the fetch request, CSS and image
-delivery, the settled page, and the error state. The QEMU test keeps the kernel
-paths green.
+The slowest frame in the final app run was 22.0 ms; the 33 ms guard passed. The
+frame and memory numbers come from the host stats in the same run, not from an
+estimate. The run warms one app once and does not count Playwright screenshots
+(which start a second renderer) in the frame window.
 
 ## Known limits
 
-- No JavaScript inside pages. Scripts are stripped.
-- No forms, media, or web fonts.
-- BMP images only. PNG and JPEG are not decoded.
-- The browser fetches `<img src>` images, including remote URLs. CSS `url()`
-  images are not fetched.
-- Cross-origin pages need CORS headers. The host reports a general
-  `Failed to fetch` when the browser blocks a request.
+- No JavaScript inside pages. Scripts are stripped. Pages that need scripts
+  show the blocked page or a partial server-rendered view.
+- No forms, media, web fonts, or CSS `@import`.
+- YouTube cannot play video inside wsmOS. The open-in-browser action is the
+  supported path.
+- The fetch proxy is a local development tool. No login state, no anonymity,
+  no internet exposure, and a documented DNS-rebinding risk.
+- Cross-origin direct fetches still need CORS when the proxy is not used.
 - The kernel has no NIC, no TLS, no mouse driver, and no persistent disk.
 - The font atlas has one weight. Parsed bold text may not look heavier.
 - The kernel is a single-privilege ring-0 prototype. It has no process
@@ -100,20 +103,21 @@ paths green.
 GitHub Pages serves the site from `main` + `/docs`. The live pages are
 <https://ezdev0.github.io/wsmOS/> and
 <https://ezdev0.github.io/wsmOS/preview/>. The site entry is
-`docs/index.html`; the preview entry is `docs/preview/index.html`. If the
-repository becomes private, Pages stops unless the plan includes private
-Pages.
+`docs/index.html`; the preview entry is `docs/preview/index.html`. Pages cannot
+run a local proxy. The deployed preview therefore loads pages that send CORS
+headers, the built-in pages, and the offline site; a visitor who wants any page
+runs the proxy locally.
 
 ## Next milestone
 
-Add a VirtIO network driver and a minimal TLS path to the kernel. Then the
-kernel Browser can use the same fetch model as the preview. Before that, add a
-kernel mouse driver and a persistent filesystem. Add PNG and JPEG decoding and
-CSS `url()` image fetching to the renderer.
+Add a VirtIO network driver and a minimal TLS path to the kernel, then a PS/2
+or VirtIO mouse driver and a persistent filesystem. The kernel Browser can then
+use the same fetch model as the preview. JavaScript execution, forms, and media
+stay out of scope.
 
 ## Out of scope
 
-JavaScript execution, forms, media playback, and general-purpose browser
+JavaScript execution, forms, media playback, DRM, and general-purpose browser
 compatibility are out of scope. The preview host is one local script that
 copies the Rust framebuffer, forwards input, and performs browser fetches. It is
 not a JavaScript desktop and does not run the kernel.

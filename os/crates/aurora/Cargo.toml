@@ -7,3 +7,8 @@ license = "MIT"
 
 [dependencies]
 font8x8 = { version = "0.3", default-features = false }
+# Pure-Rust image decoders. Default features are off: no std, no C, and no
+# x86/NEON intrinsics in the WebAssembly or kernel builds.
+zune-core = { version = "0.5.4", default-features = false }
+zune-png = { version = "0.5.2", default-features = false }
+zune-jpeg = { version = "0.5.15", default-features = false }

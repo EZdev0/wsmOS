@@ -143,6 +143,9 @@ enum BrowserPhase {
     Idle,
     Loading,
     Error,
+    /// The document exists but needs JavaScript. The browser shows an honest
+    /// explanation and offers to open the address in the real host browser.
+    Blocked,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -202,6 +205,12 @@ pub struct DesktopSession {
     browser_html: Option<String>,
     browser_css: Vec<(String, String)>,
     browser_images: Vec<(String, Vec<u8>)>,
+    /// Stylesheet `url()` resources that were fetched for this page.
+    browser_css_images: Vec<String>,
+    /// Addresses the host must open in the real browser. The WASM adapter
+    /// drains this queue during the same pointer or key event so the popup
+    /// still has a user gesture behind it.
+    open_requests: Vec<String>,
     browser_resources: Vec<BrowserResource>,
     browser_next_id: u32,
     browser_history: Vec<String>,
@@ -277,6 +286,8 @@ impl DesktopSession {
             browser_html: None,
             browser_css: Vec::new(),
             browser_images: Vec::new(),
+            browser_css_images: Vec::new(),
+            open_requests: Vec::new(),
             browser_resources: Vec::new(),
             browser_next_id: 1,
             browser_history: alloc::vec![String::from("aurora://start")],
@@ -786,6 +797,17 @@ impl DesktopSession {
                 ),
             );
         }
+        if self.browser_phase == BrowserPhase::Blocked {
+            return (
+                self.browser_url.clone(),
+                crate::pages::browser_blocked(
+                    &self.browser_url,
+                    self.browser_reason
+                        .as_deref()
+                        .unwrap_or("This page needs JavaScript."),
+                ),
+            );
+        }
         match &self.browser_html {
             Some(html) => (self.browser_url.clone(), html.clone()),
             None => {
@@ -812,6 +834,7 @@ impl DesktopSession {
         self.browser_html = None;
         self.browser_css.clear();
         self.browser_images.clear();
+        self.browser_css_images.clear();
         self.browser_resources.clear();
         self.browser_rev = self.browser_rev.wrapping_add(1);
         self.dirty = true;
@@ -832,6 +855,7 @@ impl DesktopSession {
         self.browser_reason = None;
         self.browser_css.clear();
         self.browser_images.clear();
+        self.browser_css_images.clear();
         self.browser_resources.clear();
         self.scroll = 0;
         if address.starts_with("about:") || address.starts_with("aurora://") {
@@ -847,6 +871,24 @@ impl DesktopSession {
             self.browser_reason = Some(String::from(
                 "Unsupported address. Use http://, https://, or a local .html path.",
             ));
+            self.browser_rev = self.browser_rev.wrapping_add(1);
+            self.dirty = true;
+            return;
+        }
+        // YouTube cannot work without JavaScript, protected media, and the
+        // official player. Do not fetch and pretend: show the exact limit and
+        // hand playback to the real host browser.
+        if is_youtube(&address) {
+            self.browser_phase = BrowserPhase::Blocked;
+            self.browser_html = None;
+            self.browser_reason = Some(String::from(
+                "YouTube needs JavaScript and its protected video player. wsmOS runs no web scripts, so it cannot play YouTube video. Open the page in your real browser instead.",
+            ));
+            self.browser_history.truncate(self.browser_pos + 1);
+            if self.browser_history.last().map(String::as_str) != Some(address.as_str()) {
+                self.browser_history.push(address.clone());
+                self.browser_pos = self.browser_history.len() - 1;
+            }
             self.browser_rev = self.browser_rev.wrapping_add(1);
             self.dirty = true;
             return;
@@ -893,6 +935,13 @@ impl DesktopSession {
 
     /// Called by the host adapter on every tick. It marks each request as sent
     /// so a failed host call cannot spin the queue.
+    /// URLs that the host must open in the real browser. They are drained by
+    /// the WASM adapter during a real pointer or key event, which keeps the
+    /// host's popup permission tied to the user's action.
+    pub fn take_open_requests(&mut self) -> Vec<String> {
+        core::mem::take(&mut self.open_requests)
+    }
+
     pub fn take_fetch_requests(&mut self) -> Vec<(u32, String)> {
         let mut out = Vec::new();
         for resource in &mut self.browser_resources {
@@ -922,15 +971,31 @@ impl DesktopSession {
                 self.browser_reason = Some(reason);
                 self.browser_resources.clear();
                 self.browser_rev = self.browser_rev.wrapping_add(1);
+            } else {
+                // A failed stylesheet or image still completes the load. Leaving
+                // the phase at Loading here produced a permanent spinner when
+                // any optional resource returned 404, 502, or invalid bytes.
+                self.browser_rev = self.browser_rev.wrapping_add(1);
+                self.browser_settle();
             }
             self.dirty = true;
             return;
         }
         match resource.kind {
             ResourceKind::Document => {
-                self.browser_html = Some(strip_scripts(&text));
+                if let Some(reason) = needs_javascript(&resource.url, &text) {
+                    self.browser_phase = BrowserPhase::Blocked;
+                    self.browser_html = None;
+                    self.browser_reason = Some(reason);
+                    self.browser_resources.clear();
+                    self.browser_rev = self.browser_rev.wrapping_add(1);
+                    self.dirty = true;
+                    return;
+                }
+                let stripped = strip_scripts(&text);
+                self.browser_html = Some(stripped.clone());
                 self.browser_phase = BrowserPhase::Loading;
-                let page = Page::new(&resource.url, &strip_scripts(&text));
+                let page = Page::new(&resource.url, &stripped);
                 for url in &page.stylesheet_urls {
                     let url = resolve_resource(&resource.url, url);
                     if !self.browser_css.iter().any(|(known, _)| known == &url) {
@@ -947,12 +1012,22 @@ impl DesktopSession {
                 self.browser_settle();
             }
             ResourceKind::Stylesheet => {
+                for raw in css_urls(&text) {
+                    let url = resolve_resource(&resource.url, &raw);
+                    if !url.is_empty() && !self.browser_css_images.contains(&url) {
+                        self.browser_queue(ResourceKind::Image, url.clone(), format!("@css:{url}"));
+                    }
+                }
                 self.browser_css.push((resource.url, text));
                 self.browser_rev = self.browser_rev.wrapping_add(1);
                 self.browser_settle();
             }
             ResourceKind::Image => {
-                self.browser_images.push((resource.source, data.to_vec()));
+                if let Some(url) = resource.source.strip_prefix("@css:") {
+                    self.browser_css_images.push(url.to_string());
+                } else {
+                    self.browser_images.push((resource.source, data.to_vec()));
+                }
                 self.browser_rev = self.browser_rev.wrapping_add(1);
                 self.browser_settle();
             }
@@ -1021,7 +1096,7 @@ impl DesktopSession {
                 }
                 _ => {
                     if let Some(c) = ch {
-                        if !c.is_control() && self.browser_input.chars().count() < 300 {
+                        if !c.is_control() && self.browser_input.chars().count() < 2048 {
                             self.browser_input.push(c);
                             self.dirty = true;
                         }
@@ -1446,6 +1521,14 @@ impl DesktopSession {
         match action {
             "browser/retry" => self.browser_reload(),
             "browser/start" => self.browser_set_start(),
+            "browser/external"
+                if self.browser_url.starts_with("http://")
+                    || self.browser_url.starts_with("https://") =>
+            {
+                let url = self.browser_url.clone();
+                self.open_requests.push(url);
+                self.toast("Opening in your browser");
+            }
             _ => {}
         }
     }
@@ -1540,7 +1623,15 @@ impl DesktopSession {
                 true
             }
             DesktopApp::Settings => {
-                match key_name {
+                // Printable keys arrive as `ch` with an empty `key_name` in
+                // the browser host. Named keys still win when present.
+                let named = if key_name.is_empty() {
+                    ch.map(|c| c.to_ascii_lowercase().to_string())
+                        .unwrap_or_default()
+                } else {
+                    key_name.to_ascii_lowercase()
+                };
+                match named.as_str() {
                     "1" => {
                         self.os.theme.set("lime");
                     }
@@ -1553,7 +1644,7 @@ impl DesktopSession {
                     "4" => {
                         self.os.theme.set("pink");
                     }
-                    "w" | "W" => {
+                    "w" => {
                         let next = match self.os.theme.wallpaper {
                             crate::theme::Wallpaper::Field => "grid",
                             crate::theme::Wallpaper::Grid => "noir",
@@ -1561,7 +1652,7 @@ impl DesktopSession {
                         };
                         self.os.theme.set(next);
                     }
-                    "m" | "M" => self.os.theme.motion = !self.os.theme.motion,
+                    "m" => self.os.theme.motion = !self.os.theme.motion,
                     _ => return false,
                 }
                 true
@@ -1662,7 +1753,11 @@ impl DesktopSession {
             }
             _ => {
                 if let Some(c) = ch {
-                    self.editor.push(c);
+                    // Synthetic control keys must never become invisible file
+                    // bytes. Normal text and whitespace still enter.
+                    if !c.is_control() {
+                        self.editor.push(c);
+                    }
                 }
             }
         }
@@ -1773,6 +1868,7 @@ impl DesktopSession {
                     BrowserPhase::Idle => "idle",
                     BrowserPhase::Loading => "loading",
                     BrowserPhase::Error => "error",
+                    BrowserPhase::Blocked => "blocked",
                 },
                 error: self.browser_reason.as_deref().unwrap_or(""),
                 focus: self.browser_focus,
@@ -2165,22 +2261,25 @@ impl DesktopSession {
         out.push_str(",\"input\":");
         push_json_string(&mut out, &self.browser_input);
         out.push_str(&format!(
-            ",\"phase\":\"{}\",\"error\":\"{}\",\"loading\":{},\"back\":{},\"forward\":{},\"editing\":{},\"css\":{},\"images\":{}}},",
+            ",\"phase\":\"{}\",\"error\":\"{}\",\"loading\":{},\"pending\":{},\"back\":{},\"forward\":{},\"editing\":{},\"css\":{},\"images\":{},\"cssImages\":{}}},",
             match self.browser_phase {
                 BrowserPhase::Idle => "idle",
                 BrowserPhase::Loading => "loading",
                 BrowserPhase::Error => "error",
+                BrowserPhase::Blocked => "blocked",
             },
             self.browser_reason
                 .as_deref()
                 .unwrap_or("")
                 .replace('"', "'"),
             self.browser_loading(),
+            self.browser_resources.len(),
             self.browser_can_back(),
             self.browser_can_forward(),
             self.browser_focus,
             self.browser_css.len(),
-            self.browser_images.len()
+            self.browser_images.len(),
+            self.browser_css_images.len()
         ));
         out.push_str("\"links\":[");
         if let Some(rect) = self.wm.focused().map(|window| window.rect) {
@@ -2294,7 +2393,7 @@ fn fit_rect(rect: Rect, bounds: Rect) -> Rect {
 /// The user manual is the repository's real Markdown, compiled into the
 /// module. The Documents app renders it with a small Markdown reader, so the
 /// desktop and the repository cannot drift apart.
-const DOC_FILES: [(&str, &str, &str); 6] = [
+const DOC_FILES: [(&str, &str, &str); 7] = [
     (
         "Read me",
         "README.md",
@@ -2324,6 +2423,11 @@ const DOC_FILES: [(&str, &str, &str); 6] = [
         "Roadmap",
         "docs/ROADMAP.md",
         include_str!("../../../../docs/ROADMAP.md"),
+    ),
+    (
+        "Errors and fixes",
+        "docs/ERRORS_AND_FIXES.md",
+        include_str!("../../../../docs/ERRORS_AND_FIXES.md"),
     ),
 ];
 
@@ -2605,6 +2709,116 @@ fn is_fetchable(address: &str) -> bool {
         || (address.ends_with(".html") && !address.contains(char::is_whitespace))
 }
 
+fn is_youtube(address: &str) -> bool {
+    let Ok(url) = Url::parse(address) else {
+        return false;
+    };
+    let host = url.host.trim_end_matches('.').to_ascii_lowercase();
+    host == "youtube.com"
+        || host.ends_with(".youtube.com")
+        || host == "youtu.be"
+        || host == "youtube-nocookie.com"
+        || host.ends_with(".youtube-nocookie.com")
+}
+
+/// Approximate visible text length without a DOM. Script bodies are removed
+/// first, then tags and whitespace are skipped.
+fn visible_text_len(html: &str) -> usize {
+    let stripped = strip_scripts(html);
+    let mut count = 0usize;
+    let mut in_tag = false;
+    let mut previous_space = true;
+    for c in stripped.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if in_tag => {}
+            c if c.is_whitespace() => {
+                if !previous_space {
+                    count += 1;
+                    previous_space = true;
+                }
+            }
+            _ => {
+                count += 1;
+                previous_space = false;
+            }
+        }
+    }
+    count
+}
+
+/// Detect a document that only works with JavaScript. The test is
+/// deliberately conservative: a normal article must not become a warning.
+fn needs_javascript(url: &str, html: &str) -> Option<String> {
+    if is_youtube(url) {
+        return Some(String::from(
+            "YouTube needs JavaScript and its protected video player. wsmOS runs no web scripts, so YouTube video cannot play inside wsmOS.",
+        ));
+    }
+    let lower = html.to_ascii_lowercase();
+    let text = visible_text_len(html);
+    let noscript_gate = lower.contains("<noscript")
+        && lower.contains("javascript")
+        && (lower.contains("enable") || lower.contains("required"));
+    let app_root = [
+        "id=\"root\"",
+        "id='root'",
+        "id=\"app\"",
+        "id='app'",
+        "__next_data__",
+        "ng-app",
+        "data-reactroot",
+        "ytd-app",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker));
+    if noscript_gate || (app_root && lower.contains("<script") && text < 400) {
+        return Some(String::from(
+            "This page builds its content with JavaScript. wsmOS does not run web scripts, so the page cannot render here.",
+        ));
+    }
+    if lower.contains("<script") && text < 80 && html.len() > 600 {
+        return Some(String::from(
+            "This page returned only a JavaScript shell. wsmOS does not run web scripts, so there is no readable document to show.",
+        ));
+    }
+    None
+}
+
+/// Collect `url(...)` values from CSS. This is a small scanner, not a full CSS
+/// parser; malformed or data URLs are skipped.
+fn css_urls(css: &str) -> Vec<String> {
+    let lower = css.to_ascii_lowercase();
+    let mut out = Vec::new();
+    let mut cursor = 0usize;
+    while let Some(found) = lower[cursor..].find("url(") {
+        let start = cursor + found + 4;
+        let Some(end) = css[start..].find(')') else {
+            break;
+        };
+        let raw = css[start..start + end].trim();
+        let raw = raw
+            .strip_prefix('"')
+            .and_then(|value| value.strip_suffix('"'))
+            .or_else(|| {
+                raw.strip_prefix('\'')
+                    .and_then(|value| value.strip_suffix('\''))
+            })
+            .unwrap_or(raw);
+        let raw_lower = raw.to_ascii_lowercase();
+        if !raw.is_empty()
+            && !raw_lower.starts_with("data:")
+            && !raw.starts_with('#')
+            && !out.iter().any(|seen| seen == raw)
+        {
+            out.push(raw.to_string());
+        }
+        cursor = start + end + 1;
+    }
+    out
+}
+
 fn resolve_resource(base: &str, href: &str) -> String {
     let href = href.trim();
     if href.starts_with("http://")
@@ -2670,6 +2884,109 @@ fn strip_scripts(html: &str) -> String {
 mod tests {
     use super::*;
     use crate::theme::Accent;
+
+    #[test]
+    fn youtube_and_javascript_shells_show_the_blocked_page() {
+        let mut youtube = session();
+        youtube.browser_open("https://www.youtube.com/watch?v=abc");
+        assert_eq!(youtube.browser_phase, BrowserPhase::Blocked);
+        let (_, html) = youtube.browser_document();
+        assert!(html.contains("needs JavaScript"));
+        assert!(html.contains("file:action/browser/external"));
+        assert!(html.contains("Try again"));
+        assert!(youtube
+            .browser_error_reason()
+            .unwrap_or("")
+            .contains("video"));
+
+        let mut shell = session();
+        shell.browser_open("https://app.example.com/");
+        let request = shell.take_fetch_requests().remove(0);
+        shell.browser_fetch_result(
+            request.0,
+            true,
+            br#"<html><body><div id="root"></div><script src="app.js"></script></body></html>"#,
+        );
+        assert_eq!(shell.browser_phase, BrowserPhase::Blocked);
+        let (_, html) = shell.browser_document();
+        assert!(html.contains("builds its content with JavaScript"));
+    }
+
+    #[test]
+    fn the_open_action_is_queued_for_the_host() {
+        let mut session = session();
+        session.browser_open("https://www.youtube.com/");
+        session.action("browser/external");
+        assert_eq!(
+            session.take_open_requests(),
+            ["https://www.youtube.com/".to_string()]
+        );
+        assert!(session.take_open_requests().is_empty());
+    }
+
+    #[test]
+    fn printable_settings_keys_arrive_as_characters() {
+        let mut session = session();
+        session.open(DesktopApp::Settings);
+        assert!(session.key("", Some('2'), false, false, false));
+        assert_eq!(session.os.theme.accent.name(), "cyan");
+        let motion = session.os.theme.motion;
+        assert!(session.key("", Some('m'), false, false, false));
+        assert_ne!(session.os.theme.motion, motion);
+        assert!(session.key("", Some('w'), false, false, false));
+    }
+
+    #[test]
+    fn control_characters_do_not_enter_the_editor() {
+        let mut session = session();
+        session.open(DesktopApp::Editor);
+        let before = session.editor.len();
+        for ch in ['\u{1}', '\u{7}', '\u{1b}', '\u{7f}'] {
+            session.key("", Some(ch), false, false, false);
+        }
+        assert_eq!(session.editor.len(), before);
+        session.key("", Some('x'), false, false, false);
+        assert_eq!(session.editor.len(), before + 1);
+    }
+
+    #[test]
+    fn css_urls_are_extracted_for_fetching() {
+        let css = "a{background:url('img/a.png')} b{background:url(\"/b.jpg\")} c{background:url(data:image/png;base64,AA)} #d{background:url(#f)";
+        assert_eq!(css_urls(css), ["img/a.png", "/b.jpg"]);
+        assert!(css_urls("a{background:url(\"unterminated").is_empty());
+    }
+
+    #[test]
+    fn a_failed_image_does_not_leave_the_browser_loading() {
+        let mut session = session();
+        session.browser_open("https://example.com/");
+        let document = session.take_fetch_requests().remove(0);
+        session.browser_fetch_result(
+            document.0,
+            true,
+            b"<html><body><h1>Page</h1><img src=\"missing.png\"></body></html>",
+        );
+        let image = session.take_fetch_requests().remove(0);
+        assert_eq!(session.browser_phase, BrowserPhase::Loading);
+        session.browser_fetch_result(image.0, false, b"HTTP 502 Bad Gateway");
+        assert_eq!(session.browser_phase, BrowserPhase::Idle);
+        assert!(session.browser_error_reason().is_none());
+    }
+
+    #[test]
+    fn a_two_kilobyte_address_is_not_truncated_at_the_old_limit() {
+        let mut session = session();
+        session.open(DesktopApp::Browser);
+        session.key("l", None, true, false, false);
+        for _ in 0..session.browser_address().chars().count() {
+            session.key("Backspace", None, false, false, false);
+        }
+        let url = format!("https://{}/", "a".repeat(2000));
+        for c in url.chars() {
+            session.key("", Some(c), false, false, false);
+        }
+        assert_eq!(session.browser_input.chars().count(), url.chars().count());
+    }
 
     /// A session that already passed the boot screen. Tests that exercise the
     /// boot flow build the session directly and advance it by hand.

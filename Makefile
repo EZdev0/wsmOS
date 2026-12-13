@@ -1,4 +1,4 @@
-.PHONY: all check fmt-check test clippy wasm preview preview-browser kernel tools image-tools qemu-tools image qemu qemu-test qemu-iso verify clean
+.PHONY: all check fmt-check test clippy wasm preview preview-browser proxy proxy-test kernel tools image-tools qemu-tools image qemu qemu-test qemu-iso verify clean
 
 CARGO ?= cargo
 PYTHON ?= python3
@@ -38,8 +38,18 @@ preview: wasm
 # Host-level browser proof. This needs Playwright and Chromium:
 #   python3 -m pip install -r tools/requirements-browser.txt
 #   python3 -m playwright install chromium
-preview-browser: preview
+preview-browser: preview proxy
 	$(PYTHON) os/tests/preview_browser.py
+	$(PYTHON) os/tests/proxy_browser.py
+
+# Rust fetch proxy for pages that do not send CORS headers. It is a local
+# development server, not an internet-facing service.
+proxy:
+	$(CARGO) build --manifest-path tools/proxy/Cargo.toml --release
+
+proxy-test:
+	$(CARGO) test --manifest-path tools/proxy/Cargo.toml
+	$(CARGO) clippy --manifest-path tools/proxy/Cargo.toml --all-targets -- -D warnings
 
 kernel:
 	./os/scripts/build-kernel.sh

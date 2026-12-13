@@ -33,6 +33,9 @@ make clippy
 echo "== Rust unit and integration tests =="
 make test
 
+echo "== fetch proxy tests and clippy =="
+make proxy-test
+
 echo "== WebAssembly build and Wasmtime ABI smoke =="
 make wasm
 

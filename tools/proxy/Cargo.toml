@@ -1,0 +1,20 @@
+[package]
+name = "wsm-fetch-proxy"
+version = "0.1.0"
+edition = "2021"
+description = "Small local fetch proxy for the wsmOS Aurora preview browser"
+license = "MIT"
+publish = false
+
+[dependencies]
+# Exact pins. The lockfile pins the transitive tree as well.
+# ureq's default rustls backend uses bundled webpki roots, so the proxy does
+# not depend on the host trust store and works with no system TLS package.
+ureq = { version = "=3.6.0", default-features = true }
+url = "=2.5.9"
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tideglass Studio - Image formats</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="page">
+  <p class="nav"><a href="index.html">Home</a> | <a href="page-two.html">Field Notes</a> | <a href="page-three.html">Studio</a></p>
+  <h1>Image formats</h1>
+  <p class="lede">The Rust decoder reads BMP, PNG, and baseline JPEG. This page checks the new formats through the same local fetch path.</p>
+  <img src="img/pattern.png" width="480" height="300" alt="PNG test pattern: a cream sky, a sun, and a green sea">
+  <p class="caption">PNG: a 480 x 300 test pattern, decoded by the Rust PNG path.</p>
+  <img src="img/pixels.jpg" width="240" height="240" alt="JPEG test image with four colour blocks">
+  <p class="caption">JPEG: a baseline 16 x 16 colour block, scaled by the renderer.</p>
+  <div class="card pattern">
+    <h2>CSS url() fetch</h2>
+    <p>This card names <code>img/pattern.png</code> in the shared stylesheet. The browser fetches that CSS image through the same host path and reports it as <code>cssImages</code>.</p>
+  </div>
+  <p><a href="index.html">Back to Tideglass Studio</a></p>
+  <footer>Tideglass Studio, Halberd Reach | Local image test page.</footer>
+</div>
+</body>
+</html>

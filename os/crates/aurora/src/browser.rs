@@ -118,10 +118,11 @@ impl Page {
         out
     }
 
-    /// Accept the bytes the session fetched for one `<img src>`. Only a valid
-    /// BMP is stored; a bad response leaves the alt placeholder in place.
+    /// Accept the bytes the session fetched for one `<img src>`. BMP, PNG,
+    /// and baseline JPEG are decoded; a bad response leaves the alt
+    /// placeholder in place.
     pub fn add_image(&mut self, src: &str, bytes: &[u8]) -> bool {
-        let Some(bitmap) = image::decode_bmp(bytes) else {
+        let Some(bitmap) = image::decode_image(bytes) else {
             return false;
         };
         if let Some(slot) = self.images.iter_mut().find(|(seen, _)| seen == src) {

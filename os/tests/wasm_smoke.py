@@ -30,10 +30,11 @@ def main() -> int:
     engine = wasmtime.Engine()
     module = wasmtime.Module.from_file(engine, str(wasm_path))
     imports = [item.module + "." + item.name for item in module.imports]
-    if imports != ["env.host_fetch"]:
+    if sorted(imports) != ["env.host_fetch", "env.host_open_external"]:
         raise SystemExit(f"unexpected host imports: {imports}")
 
     requested: list[tuple[int, str]] = []
+    opened: list[str] = []
     memory_holder: dict[str, object] = {}
 
     def host_fetch(request_id: int, pointer: int, length: int) -> None:
@@ -41,12 +42,19 @@ def main() -> int:
         url = bytes(memory.read(store, pointer, pointer + length)).decode("utf-8")
         requested.append((request_id, url))
 
+    def host_open_external(pointer: int, length: int) -> None:
+        memory = memory_holder["memory"]
+        url = bytes(memory.read(store, pointer, pointer + length)).decode("utf-8")
+        opened.append(url)
+
     store = wasmtime.Store(engine)
     linker = wasmtime.Linker(engine)
     fetch_type = wasmtime.FuncType(
         [wasmtime.ValType.i32(), wasmtime.ValType.i32(), wasmtime.ValType.i32()], []
     )
     linker.define(store, "env", "host_fetch", wasmtime.Func(store, fetch_type, host_fetch))
+    open_type = wasmtime.FuncType([wasmtime.ValType.i32(), wasmtime.ValType.i32()], [])
+    linker.define(store, "env", "host_open_external", wasmtime.Func(store, open_type, host_open_external))
     instance = linker.instantiate(store, module)
     exports = instance.exports(store)
     memory = exports["memory"]
@@ -291,6 +299,31 @@ def main() -> int:
     failed = json.loads(result_text(exports["desktop_status_json"](store)))["browser"]
     check("a blocked fetch produces an error state", failed["phase"] == "error", str(failed))
     check("the error state carries the reason", "CORS" in failed["error"], str(failed))
+
+    # YouTube is detected before a fetch. The page explains the limit and its
+    # "Open in your browser" link drains through the host bridge synchronously.
+    exports["desktop_init"](store, 900, 600)
+    for _ in range(20):
+        exports["desktop_render"](store)
+    desktop_key("Enter")
+    for _ in range(20):
+        exports["desktop_render"](store)
+    desktop_key("k", 0, 1)
+    for character in "browser":
+        desktop_key("", ord(character))
+    desktop_key("Enter")
+    exports["desktop_render"](store)
+    call("desktop_browser_open", "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+    exports["desktop_render"](store)
+    youtube = json.loads(result_text(exports["desktop_status_json"](store)) or "null")["browser"]
+    check("YouTube shows the blocked phase", youtube["phase"] == "blocked", str(youtube))
+    check("the YouTube reason names JavaScript and video", "JavaScript" in youtube["error"] and "video" in youtube["error"], str(youtube))
+    links = json.loads(result_text(exports["desktop_status_json"](store)) or "null")["links"]
+    check("the blocked page offers open and retry actions", any(link["href"] == "file:action/browser/external" for link in links) and any(link["href"] == "file:action/browser/retry" for link in links), str(links))
+    external = next(link for link in links if link["href"] == "file:action/browser/external")
+    exports["desktop_pointer"](store, 0, external["x"] + external["w"] // 2, external["y"] + external["h"] // 2)
+    exports["desktop_pointer"](store, 2, external["x"] + external["w"] // 2, external["y"] + external["h"] // 2)
+    check("the open action reaches the host bridge", opened == ["https://www.youtube.com/watch?v=dQw4w9WgXcQ"], str(opened))
 
     print(f"\n{passed} Wasmtime smoke checks passed")
     return 0

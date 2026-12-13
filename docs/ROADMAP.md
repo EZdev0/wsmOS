@@ -16,9 +16,13 @@ production hardening.
 - [x] Browser app with address bar, history, reload, loading state, error page,
   and retry.
 - [x] Host fetch bridge for `http://` and `https://` pages.
+- [x] Optional Rust fetch proxy for pages without CORS headers: script and
+  cookie removal, URL rewriting, size and address limits.
+- [x] Honest blocked page for YouTube and JavaScript-only pages, with an
+  open-in-real-browser bridge and retry. No faked video.
 - [x] Script stripping. Page scripts never run.
-- [x] Three-page local site with a shared stylesheet, two BMP images, a table,
-  and working links.
+- [x] Three-page local site with a shared stylesheet, BMP/PNG/JPEG fixtures, a
+  table, and working links.
 - [x] Time-based motion: boot fade, window open, close, minimise, maximise,
   focus raise, launcher open and close, dock hover, toast, and caret blink.
 - [x] Reduced motion turns every animation off.
@@ -32,8 +36,8 @@ production hardening.
 
 ## Next: renderer coverage
 
-- [ ] Add PNG and JPEG decoding. Keep BMP support.
-- [ ] Fetch images from CSS `url()` rules and cache them per page.
+- [x] Add PNG and JPEG decoding. Keep BMP support. Pure Rust, no C, WASM safe.
+- [x] Fetch images from CSS `url()` rules and cache them per page.
 - [ ] Add more CSS: `position`, `display: flex` basics, `max-width` on tables,
   and simple responsive rules.
 - [ ] Add a second font weight or a real bold face. The current atlas has one
@@ -41,7 +45,15 @@ production hardening.
 - [ ] Add a link list or focus ring for keyboard-only page navigation.
 
 JavaScript, forms, media playback, and full browser compatibility stay out of
-scope. A page script must never run in the shared core.
+scope. A page script must never run in the shared core. YouTube remains an
+open-in-browser handoff, not an embedded player.
+
+## Next: proxy hardening
+
+- [ ] Pin the validated DNS address into the connection and re-check it for
+  every redirect, closing the documented DNS-rebinding TOCTOU gap.
+- [ ] Convert legacy charsets before UTF-8 rewriting.
+- [ ] Rewrite CSS `@import` and add a per-page asset cache.
 
 ## Next: kernel input and storage
 
@@ -77,8 +89,11 @@ scope. A page script must never run in the shared core.
 - Single-privilege ring-0 kernel. No process isolation.
 - No persistent kernel disk. The VFS is in memory.
 - No kernel NIC or TLS. Kernel pages are built-in only.
-- BMP images only. No PNG or JPEG.
-- No CSS `url()` image fetch.
+- No JavaScript. Pages that need it are blocked or look partial.
+- No video playback, including YouTube. The supported path opens the real
+  browser.
+- The fetch proxy is a local development tool with a documented DNS-rebinding
+  risk and no login state.
 - One font weight.
 - QEMU only. No physical hardware proof.
 

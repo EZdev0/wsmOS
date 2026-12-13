@@ -13,9 +13,11 @@ Run every command from the repository root.
 | `make fmt-check` | Whole-workspace `rustfmt --check` | Rust stable with rustfmt |
 | `cargo test --manifest-path os/Cargo.toml -p aurora` | Host unit and integration tests: URL, HTTP, HTML, CSS, layout, images, browser history, desktop session, window manager, launcher, themes, VFS, shell, animations, and reduced motion | Rust stable |
 | `make clippy` | Shared core, WASM target, and kernel target with `-D warnings` | Rust targets installed |
-| `make wasm` | Builds the Rust module and runs 49 Wasmtime ABI checks, including the browser fetch path | Rust WASM target, Python Wasmtime |
-| `make preview` | Rebuilds the module, copies it to `docs/preview/aurora.wasm`, and runs the same 49 checks against the committed copy | Rust WASM target, Python Wasmtime |
-| `make preview-browser` | Starts a local server and drives the real `host.js` in Chromium. Covers the browser toolbar, the local site, page navigation, the error page, animations, reduced motion, frame times, and screenshot/strip mode | Playwright and Chromium |
+| `make wasm` | Builds the Rust module and runs 53 Wasmtime ABI checks, including the browser fetch path | Rust WASM target, Python Wasmtime |
+| `make preview` | Rebuilds the module, copies it to `docs/preview/aurora.wasm`, and runs the same 53 checks against the committed copy | Rust WASM target, Python Wasmtime |
+| `make proxy` | Builds the Rust fetch proxy in release mode | Rust stable |
+| `make proxy-test` | Runs 13 unit and 10 integration proxy tests plus Clippy. Covers rewriting, script removal, redirects, size caps, cookies, private addresses, and upstream errors | Rust stable |
+| `make preview-browser` | Builds the proxy, starts a local server, and drives the real `host.js` in Chromium. Runs the 146-check app/hostile suite and the 16-check proxied-page suite | Playwright and Chromium |
 | `make kernel` | Builds the freestanding kernel ELF image | Rust kernel target, `objcopy` |
 | `make tools` | Extracts GRUB, xorriso, and QEMU under the ignored `os/.tools/` prefix when the host has no root access | Python 3.11+, network, `dpkg-deb` |
 | `make image` | Builds the GRUB BIOS ISO. It checks the El Torito boot record and rejects a data-only image | Kernel tools, GRUB tools, `xorriso` |
@@ -37,8 +39,9 @@ rejects a data-only ISO, boots the forced `grub-mkimage` + `xorriso` fallback,
 and rebuilds the primary image at the end.
 
 The gate prints its own counts. Treat the printed result as the source of
-truth for the host suites. The fixed counts in this document are the 49
-Wasmtime checks and the 67 kernel checks with app screenshots.
+truth for the host suites. The fixed counts in this document are 181 host
+tests, 53 Wasmtime checks, 146 Chromium app/hostile checks, 16 proxied-page
+checks, and 67 kernel checks with app screenshots.
 
 ## What is asserted
 
@@ -55,6 +58,12 @@ The host suite covers:
   and resource queue.
 - The desktop session: icons, window drag and resize, focus, terminal input,
   editor save, theme changes, launcher filtering, and status JSON.
+- The image decoder: BMP, PNG, and JPEG fixtures, a truncated header, a bad
+  signature, oversized dimensions, and alt-text fallback.
+- Browser blocking: YouTube before fetch, JavaScript gates, the external-open
+  queue, and a failed optional resource that must settle the loading state.
+- The fetch proxy: HTML and CSS rewriting, script and event removal, redirect
+  loops, a 2 KB URL, invalid UTF-8, size caps, cookies, and private addresses.
 - The window manager: open, focus, close, minimise, maximise, restore, move,
   resize, clamp, and cycle.
 - Animations: the ease-out function, window opening rect, launcher opening and
@@ -66,7 +75,7 @@ The host suite covers:
 ### Wasmtime ABI checks
 
 `make wasm` calls the real compiled module. It does not use a mock or a
-hand-written WAT file. The 49 checks cover:
+hand-written WAT file. The 53 checks cover:
 
 - Version, shell, VFS, URL, HTTP, browser layout, pixel render, link hit test,
   and browser history.
@@ -80,6 +89,9 @@ hand-written WAT file. The 49 checks cover:
   - The test delivers CSS and a BMP.
   - The status reports an idle page with one stylesheet and one image.
   - A failed delivery reports the error state and the reason.
+  - A failed image delivery settles the page instead of leaving a spinner.
+  - YouTube reports the blocked phase with both actions.
+  - The open-in-browser request reaches the host queue during an input event.
 
 `make preview` runs the same suite against `docs/preview/aurora.wasm`. A stale
 committed module therefore fails.
@@ -87,26 +99,33 @@ committed module therefore fails.
 ### Chromium host test
 
 `python3 os/tests/preview_browser.py` executes the real `host.js` in Chromium
-against a local static server. It checks:
+against a local static server. Its 146 checks cover:
 
-- Boot readiness, `Enter`, the desktop, the seven icons, and the launcher
-  shortcut before the first pointer click.
-- Terminal input and shell output, theme change, focus loss, Editor save, and
-  the VFS snapshot across a reload.
-- A real touch tap and a CDP title drag at phone width.
-- The Browser app:
-  - The start page and address bar.
-  - The local site loaded by a link click.
-  - The external stylesheet and the BMP image.
-  - A link click from page one to page two.
-  - A blocked fetch that shows the error page with Retry.
-- Animations:
-  - Rust frame cost during window open, window drag, launcher open, and minimise.
-  - p95 and max frame cost, with a p95 target under 16.7 ms.
-  - Two 5-frame strips: one window opening and one launcher opening.
-  - Reduced motion: no boot slide, window motion, or launcher motion, and the
-    animation flag stays idle. Unit tests cover ghosts, toasts, and carets.
+- Boot readiness, `Enter`, the desktop, the icons, and the launcher shortcut
+  before the first pointer click.
+- Every app: Terminal, Files, Editor, Settings, Monitor, Calculator, Docs,
+  Browser, and the Launcher. Each opens, uses its main action, resizes, moves,
+  and closes; the state after close is asserted.
+- Keyboard: shortcuts, typing, `Escape`, `Tab`, arrows, and focus loss.
+- Hostile input: empty fields, 4 KB in one field, control characters, invalid
+  UTF-8, a 2048-character URL, a 20-step real link chain, a huge page, a
+  200-row table, a 5000 px image, rapid repeated clicks, clicks outside every
+  window, and a window drag past the screen edge.
+- Browser blocking: YouTube shows the reason and both actions; local pages
+  still load after the hostile sequence.
+- Animations: p95 and max frame cost, 5-frame strips, and reduced motion.
+- Memory and time: peak JS heap, peak WASM memory, and the slowest frame are
+  reported. A frame above 33 ms at 1x CPU fails the run.
 - No third-party request and no page error.
+
+`python3 os/tests/proxy_browser.py` starts a local upstream server and the
+proxy. Its 16 checks cover:
+
+- `https://example.com` and `https://www.wikipedia.org` through `/fetch`.
+- A proxied local page with styling, a CSS `url()` image, and local PNG/JPEG.
+- YouTube's blocked page with **Open in your browser** and **Try again**.
+- The host open bridge and the proxy status page.
+- The same suite writes the 1024x768 and 412x915 proof images.
 
 Install the browser once:
 
@@ -120,15 +139,25 @@ make preview-browser
 `make verify` does not install a browser. The Chromium layer stays a separate
 target.
 
-To write the screenshots and strips:
+To write the app screenshots and strips:
 
 ```sh
 python3 os/tests/preview_browser.py --screenshots docs/images/browser
 ```
 
-The suite writes captures at 1024x768 and 412x915 for the browser start page,
-local site page one and page two, the error page, and the launcher. It writes
-the two 5-frame strips at 1024x768.
+That suite writes captures at 1024x768 and 412x915 for the browser start page,
+local site page one and page two, the error page, and the launcher, plus two
+5-frame strips at 1024x768.
+
+To write the real-page proof images:
+
+```sh
+python3 os/tests/proxy_browser.py --screenshots docs/images/browser
+```
+
+The proxy suite writes `proxied-page-*`, `youtube-blocked-*`,
+`png-image-page-*`, and `proxy-running-*` at both sizes. It needs the proxy and
+the local Chromium environment.
 
 ### QEMU checks
 
@@ -227,8 +256,9 @@ python3 os/scripts/qemu-test.py --evidence-dir docs/images
 **Repository, Rust, and WebAssembly verification** runs the repository checks
 (including Python and bash syntax and the preview boundary), `rustfmt
 --check`, host tests, target-aware Clippy with `-D warnings`, the WebAssembly
-build, 49 Wasmtime checks, the committed preview module's ABI checks, and the
-WASM artifact upload.
+build, 53 Wasmtime checks, the committed preview module's ABI checks, and the
+WASM artifact upload. It also runs the proxy unit and integration tests and
+`make preview-browser`, which builds the proxy and runs both Chromium suites.
 
 **QEMU boot verification** installs GRUB and QEMU, builds the images, boots both
 primary paths, rejects a data-only ISO, and builds and boots the forced
@@ -236,7 +266,9 @@ primary paths, rejects a data-only ISO, and builds and boots the forced
 uploaded only after both jobs succeed.
 
 GitHub Pages serves `docs/` from `main`, including the preview. The Chromium
-test runs in a browser-capable local environment or job; it needs Playwright.
+tests run in CI after Playwright and Chromium are installed. Pages cannot host
+the proxy, so the published preview keeps the direct-fetch path and the offline
+site; the proxied real-page checks run locally and in CI.
 
 ## Reporting results honestly
 

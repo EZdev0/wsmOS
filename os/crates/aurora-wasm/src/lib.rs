@@ -33,6 +33,18 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
 // never opens a socket.
 extern "C" {
     fn host_fetch(id: u32, ptr: *const u8, len: usize);
+    /// Ask the host to open a URL in the real browser. Called synchronously
+    /// inside a pointer or key export so the popup keeps its user gesture.
+    fn host_open_external(ptr: *const u8, len: usize);
+}
+
+fn drain_open_requests() {
+    for url in desk().take_open_requests() {
+        let bytes = url.as_bytes();
+        // SAFETY: the host copies the string during the call. The Vec and its
+        // buffer stay alive until the import returns.
+        unsafe { host_open_external(bytes.as_ptr(), bytes.len()) };
+    }
 }
 
 struct State {
@@ -155,12 +167,15 @@ pub extern "C" fn desktop_render() -> *const u8 {
 /// Pointer input: kind 0 = down, 1 = move, 2 = up.
 #[no_mangle]
 pub extern "C" fn desktop_pointer(kind: u32, x: i32, y: i32) -> i32 {
-    let session = desk();
-    let handled = match kind {
-        0 => session.pointer_down(x, y),
-        1 => session.pointer_move(x, y),
-        _ => session.pointer_up(),
+    let handled = {
+        let session = desk();
+        match kind {
+            0 => session.pointer_down(x, y),
+            1 => session.pointer_move(x, y),
+            _ => session.pointer_up(),
+        }
     };
+    drain_open_requests();
     handled as i32
 }
 
@@ -182,7 +197,9 @@ pub extern "C" fn desktop_key(
 ) -> i32 {
     let named = s(ptr, len);
     let character = char::from_u32(ch);
-    desk().key(named, character, ctrl != 0, alt != 0, shift != 0) as i32
+    let handled = desk().key(named, character, ctrl != 0, alt != 0, shift != 0);
+    drain_open_requests();
+    handled as i32
 }
 
 #[no_mangle]

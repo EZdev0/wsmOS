@@ -155,12 +155,31 @@ pub fn browser_start() -> String {
         r#"<div class="hero"><h1>Horizon Browser</h1><p>A real page renderer: HTML, CSS, images, history, and a host fetch path. No JavaScript runs.</p></div>
 <h2>Local site</h2>
 <div class="card"><p><a href="site/index.html">Tideglass Studio</a> - three linked pages, one shared stylesheet, images, a table, and a hover state.</p>
-<p><a href="site/page-two.html">Field Notes</a> - the readings table and a bulleted log.</p></div>
+<p><a href="site/page-two.html">Field Notes</a> - the readings table and a bulleted log.</p>
+<p><a href="site/image-test.html">Image formats</a> - BMP, PNG, JPEG, and a CSS image fetch.</p></div>
 <h2>Network</h2>
 <div class="card"><p><a href="https://example.com/">example.com</a> - a public page fetched by the browser host.</p>
 <p class="dim">Cross-origin pages load only when the server allows CORS. A blocked page shows a reason, never a blank window.</p></div>
 <h2>Address bar</h2>
 <div class="card"><p>Type an http or https address, or a local path such as <code>site/index.html</code>. Enter loads it. Ctrl+L returns to the address bar.</p></div>"#,
+    )
+}
+
+/// Honest page for a document that needs JavaScript, including YouTube. The
+/// two actions are real: retry the fetch, or hand the address to the host's
+/// real browser.
+pub fn browser_blocked(url: &str, reason: &str) -> String {
+    page(
+        "This page needs JavaScript",
+        &format!(
+            "<h1>This page needs JavaScript</h1>\
+             <div class=\"card\"><p><b>{}</b></p><p class=\"dim\">{}</p></div>\
+             <p><b>What you can do</b></p>\
+             <p><a href=\"file:action/browser/external\">Open in your browser</a> &nbsp; <a href=\"file:action/browser/retry\">Try again</a></p>\
+             <p class=\"dim\">Opening the page leaves wsmOS and uses this computer's real browser, where JavaScript and video playback work. wsmOS itself does not execute page scripts or play YouTube video.</p>",
+            html_escape(reason),
+            html_escape(url)
+        ),
     )
 }
 

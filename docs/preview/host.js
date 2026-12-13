@@ -14,10 +14,13 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const VFS_KEY = "wsmo.vfs.v1";
 const THEME_KEY = "wsmo.theme.v1";
-const ASSET_VERSION = "29";
+const ASSET_VERSION = "32";
+const PROXY_KEY = "wsmo.proxy.v1";
 let api = null;
 let dirty = true;
 let lastDraw = 0;
+let frameImage = null;
+let frameBuffer = null;
 let lastTheme = "";
 let persistTimer = 0;
 let booted = false;
@@ -85,6 +88,55 @@ function resize() {
 }
 
 const drawTimes = [];
+const externalOpens = [];
+const stats = {
+  peakHeapBytes: 0,
+  peakWasmBytes: 0,
+  maxFrameMs: 0,
+  frames: 0,
+  firstFrame: true,
+  paused: false,
+  skipFrame: false,
+  phase: "boot",
+  slowFrames: []
+};
+
+function proxyBase() {
+  const query = new URLSearchParams(window.location.search);
+  let value = query.get("proxy");
+  if (value === null) {
+    try {
+      value = localStorage.getItem(PROXY_KEY);
+    } catch (error) {
+      value = null;
+    }
+  }
+  if (!value || value === "none" || value === "off") return "";
+  try {
+    const resolved = new URL(value, window.location.href);
+    if (!/^https?:/i.test(resolved.protocol)) return "";
+    return resolved.href.replace(/\/+$/, "");
+  } catch (error) {
+    return "";
+  }
+}
+
+function proxyEndpoint(absolute, kind) {
+  const base = proxyBase();
+  if (!base) return "";
+  const route = kind === "asset" ? "/asset?url=" : "/fetch?url=";
+  return base + route + encodeURIComponent(absolute);
+}
+
+function fetchKind(absolute) {
+  try {
+    const path = new URL(absolute).pathname.toLowerCase();
+    if (/\.(css|png|jpe?g|gif|svg|webp|bmp|ico|woff2?|ttf)$/.test(path)) return "asset";
+  } catch (error) {
+    /* The URL parser is the same one that created this address. */
+  }
+  return "fetch";
+}
 
 function draw(now) {
   if (!api) return;
@@ -96,9 +148,18 @@ function draw(now) {
   if (canvas.width !== width || canvas.height !== height) {
     canvas.width = width;
     canvas.height = height;
+    frameImage = null;
   }
-  const pixels = new Uint8ClampedArray(api.memory.buffer, pointer, width * height * 4);
-  context.putImageData(new ImageData(pixels, width, height), 0, 0);
+  // Reuse the ImageData and its wasm-memory view. Creating a fresh 5 MB view
+  // every frame added JavaScript garbage and periodic GC pauses. A memory
+  // growth detaches the old buffer, so the cache is invalidated on identity.
+  const buffer = api.memory.buffer;
+  if (!frameImage || frameBuffer !== buffer) {
+    const pixels = new Uint8ClampedArray(buffer, pointer, width * height * 4);
+    frameImage = new ImageData(pixels, width, height);
+    frameBuffer = buffer;
+  }
+  context.putImageData(frameImage, 0, 0);
   const theme = themeState();
   if (theme !== lastTheme) {
     lastTheme = theme;
@@ -114,8 +175,30 @@ function draw(now) {
   }
   lastDraw = now;
   // Time spent producing one frame: Rust render plus the canvas copy.
-  drawTimes.push(performance.now() - started);
+  const frameCost = performance.now() - started;
+  drawTimes.push(frameCost);
   if (drawTimes.length > 600) drawTimes.shift();
+  // The first paint allocates the canvas image buffer; steady-state frames
+  // are the meaningful guard. Peak memory is recorded for the whole run.
+  if (stats.firstFrame || stats.paused || stats.skipFrame) {
+    stats.firstFrame = false;
+    stats.skipFrame = false;
+  } else {
+    stats.maxFrameMs = Math.max(stats.maxFrameMs, frameCost);
+    stats.frames += 1;
+    if (frameCost > 33 && stats.slowFrames.length < 20) {
+      stats.slowFrames.push({
+        ms: Number(frameCost.toFixed(2)),
+        at: Math.round(performance.now()),
+        wasmBytes: api.memory.buffer.byteLength,
+        phase: stats.phase
+      });
+    }
+  }
+  stats.peakWasmBytes = Math.max(stats.peakWasmBytes, api.memory.buffer.byteLength);
+  if (performance.memory) {
+    stats.peakHeapBytes = Math.max(stats.peakHeapBytes, performance.memory.usedJSHeapSize);
+  }
 }
 
 function schedule() {
@@ -295,23 +378,50 @@ function hostFetch(id, pointer, length) {
     // first, then allow only the two network schemes.
     const absolute = new URL(url, window.location.href).href;
     if (!/^https?:/i.test(absolute)) throw new Error("Only http and https addresses can be fetched");
-    fetch(absolute, { credentials: "same-origin", redirect: "follow" })
+    const local = new URL(absolute).origin === window.location.origin;
+    const proxied = local ? "" : proxyEndpoint(absolute, fetchKind(absolute));
+    // Without a configured proxy, direct fetch still works for CORS-enabled
+    // servers. The failure text tells the user how to start the proxy.
+    fetch(proxied || absolute, { credentials: "same-origin", redirect: "follow" })
       .then(async function (response) {
         if (!response.ok) {
-          throw new Error("HTTP " + response.status + " " + response.statusText);
+          let detail = "";
+          try {
+            detail = (await response.text()).trim().slice(0, 240);
+          } catch (error) {
+            /* The status line is still useful. */
+          }
+          throw new Error("HTTP " + response.status + " " + (detail || response.statusText));
         }
         const body = new Uint8Array(await response.arrayBuffer());
         deliverFetch(id, true, body);
       })
       .catch(function (error) {
-        const reason = error instanceof TypeError
-          ? "Failed to fetch (network, CORS, TLS, DNS, or offline)"
-          : (error && error.message) || "Failed to fetch (network, CORS, TLS, DNS, or offline)";
+        let reason = (error && error.message) || "Failed to fetch (network, CORS, TLS, DNS, or offline)";
+        if (error instanceof TypeError) {
+          reason = proxied
+            ? "The fetch proxy did not answer. Is it running? " + (error.message || "network error")
+            : "Failed to fetch (network, CORS, TLS, DNS, or offline). Start the fetch proxy and reopen this page with ?proxy=http://127.0.0.1:8788 to load pages that do not send CORS headers.";
+        }
         deliverFetch(id, false, encoder.encode(reason));
       });
   } catch (error) {
     const reason = (error && error.message) || "Invalid address";
     deliverFetch(id, false, encoder.encode(reason));
+  }
+}
+
+// Called by the Rust core from inside a real pointer or key event. Opening the
+// URL here keeps the browser's user-gesture rule satisfied. `noopener` hides
+// the new window object but still starts a normal browser tab.
+function hostOpenExternal(pointer, length) {
+  try {
+    const url = decoder.decode(new Uint8Array(api.memory.buffer, pointer, length));
+    if (!/^https?:/i.test(url)) return;
+    externalOpens.push(url);
+    window.open(url, "_blank", "noopener,noreferrer");
+  } catch (error) {
+    /* A blocked popup must not break the desktop. */
   }
 }
 
@@ -322,7 +432,7 @@ async function start() {
     // browser or CDN cache. It is still the same local file.
     const response = await fetch("aurora.wasm?v=" + ASSET_VERSION);
     if (!response.ok) throw new Error("HTTP " + response.status);
-    const imports = { env: { host_fetch: hostFetch } };
+    const imports = { env: { host_fetch: hostFetch, host_open_external: hostOpenExternal } };
     const module = await WebAssembly.instantiate(await response.arrayBuffer(), imports);
     api = module.instance.exports;
     for (const name of ["desktop_init", "desktop_tick", "desktop_render", "desktop_pointer", "desktop_key", "desktop_animating", "desktop_status_json", "desktop_browser_open", "aurora_fetch_result"]) {
@@ -364,6 +474,50 @@ window.__wsmo = {
   },
   drawTimes: function () {
     return drawTimes.slice();
+  },
+  stats: function () {
+    return {
+      peakHeapBytes: stats.peakHeapBytes,
+      peakWasmBytes: stats.peakWasmBytes,
+      maxFrameMs: Number(stats.maxFrameMs.toFixed(2)),
+      frames: stats.frames,
+      slowFrames: stats.slowFrames.slice()
+    };
+  },
+  resetStats: function () {
+    stats.peakHeapBytes = 0;
+    stats.peakWasmBytes = 0;
+    stats.maxFrameMs = 0;
+    stats.frames = 0;
+    stats.firstFrame = true;
+    stats.paused = false;
+    stats.skipFrame = false;
+    stats.slowFrames = [];
+  },
+  // Keep the run's peak memory but start a new frame-cost window after a
+  // one-time app warm-up. Cold JIT frames are not steady-state interaction.
+  resetFrameStats: function () {
+    stats.maxFrameMs = 0;
+    stats.frames = 0;
+    stats.firstFrame = true;
+    stats.paused = false;
+    stats.skipFrame = false;
+    stats.slowFrames = [];
+  },
+  markPhase: function (name) {
+    stats.phase = String(name);
+  },
+  pauseStats: function () {
+    stats.paused = true;
+  },
+  resumeStats: function () {
+    stats.paused = false;
+    // The next paint may still be delayed by the screenshot tool. Skip it,
+    // then measure normal frames again.
+    stats.skipFrame = true;
+  },
+  externalOpens: function () {
+    return externalOpens.slice();
   }
 };
 

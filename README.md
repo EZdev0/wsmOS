@@ -3,10 +3,9 @@
 **Repository:** <https://github.com/EZdev0/wsmOS>
 
 wsmOS is a small desktop operating system written in Rust. One shared core
-runs on two targets: an x86_64 kernel and a WebAssembly module. The core owns
-the window manager, compositor, themes, VFS, shell, and an HTML/CSS document
-renderer. The browser shows real pages, and the desktop animates from a
-millisecond clock.
+runs on two targets: an x86_64 kernel and a WebAssembly module. The core owns the window manager, compositor, themes, VFS, shell, and an HTML/CSS document
+renderer. The browser shows real pages through an optional local fetch proxy,
+and the desktop animates from a millisecond clock.
 
 > **Scope, honestly:** wsmOS is an early hobby system, not a secure
 > general-purpose OS. It has one privilege level, an in-memory VFS, and no
@@ -27,8 +26,16 @@ millisecond clock.
   Rust.
 - A browser with an address bar, Go, back, forward, reload, a loading state,
   and an error page with Retry. It fetches pages through a small host bridge.
+- An optional Rust fetch proxy in `tools/proxy/` for pages that do not send
+  CORS headers. It removes scripts and cookies, rewrites links and images, and
+  adds CORS. The preview works with or without it.
+- PNG, JPEG, and BMP image decoding in pure Rust. CSS `url()` images use the
+  same fetch path as `<img src>`.
+- An honest blocked page for YouTube and JavaScript-only pages. It names the
+  reason and offers **Open in your browser** and **Try again**. It never shows
+  a blank window and never fakes video playback.
 - A local three-page site under `docs/preview/site/`. It uses one shared
-  stylesheet, two BMP images, and a table. It needs no network.
+  stylesheet, image fixtures, and a table. It needs no network.
 - A WebAssembly preview where the host only copies the RGBA framebuffer to one
   canvas and forwards pointer and key events. All chrome and page content are
   Rust pixels.
@@ -62,6 +69,19 @@ launcher.
 The Browser app opens on `aurora://start`. Select **Tideglass Studio** to load
 the local site. Use the address field for a network page. A failed fetch shows
 the error page with the reason and a Retry action.
+
+To load real pages that do not send CORS headers, start the fetch proxy and
+open the preview with its address:
+
+```sh
+make proxy
+./tools/proxy/target/release/wsm-fetch-proxy --port 8788
+# open http://localhost:3000/preview/?proxy=http://127.0.0.1:8788
+```
+
+Without the query the preview uses direct `fetch` and keeps the offline site.
+Read [the proxy notes](tools/proxy/README.md) and its
+[security limits](tools/proxy/SECURITY.md).
 
 `make preview` builds `docs/preview/aurora.wasm` and runs the Wasmtime smoke
 test. GitHub Pages publishes the same preview from `main` + `/docs` at
@@ -115,13 +135,20 @@ kernel and opens the Terminal in the browser preview.
 ## Current limits
 
 - JavaScript, forms, media elements, and web fonts are not supported. The
-  renderer removes scripts and does not execute them.
-- Images must be BMP. PNG and JPEG are not decoded.
-- The browser fetches the document, external stylesheets, and images that
-  appear as `<img src>`, including absolute remote URLs. It does not fetch
-  images from CSS `url()` rules.
-- Cross-origin pages need CORS headers. A CORS, TLS, DNS, offline, or HTTP
-  failure shows the error page with the reason. It never shows a blank window.
+  renderer removes scripts and does not execute them. A page whose visible
+  content depends on scripts shows the blocked page, not a blank frame.
+- YouTube playback cannot work inside wsmOS. The official player needs
+  JavaScript, DOM media, and protected stream URLs. The blocked page offers
+  **Open in your browser**, which opens the URL outside wsmOS.
+- PNG, JPEG, and BMP decode in pure Rust. A 5000 px image decodes, its layout
+  box is capped at 4000 px, and the page scrolls. Images above the decoder
+  limits show the alt placeholder instead of failing the page.
+- Cross-origin pages need CORS headers unless the fetch proxy is used. A CORS,
+  TLS, DNS, offline, or HTTP failure shows the error page with the reason. It
+  never shows a blank window.
+- The proxy is a local development tool. It is not an anonymity service, it
+  has no login state, and it must not be exposed to the internet. DNS
+  rebinding remains a documented residual risk.
 - The kernel has no NIC, no TLS, no mouse driver, and no persistent disk.
 - The VFS is in memory. The browser host saves a snapshot in `localStorage`.
 - The kernel is a single-privilege ring-0 prototype. It has no process
@@ -133,16 +160,21 @@ kernel and opens the Terminal in the browser preview.
 
 | Command | What it checks |
 | --- | --- |
-| `make verify` | Format, Clippy, host unit and integration tests, repository and documentation checks, the WASM ABI, the ISO, and both QEMU boot paths |
-| `make wasm` | Builds the Rust module and runs 49 Wasmtime ABI checks |
-| `make preview` | Rebuilds the preview module and runs the same 49 checks against the committed copy |
-| `make preview-browser` | Drives the real host in Chromium. It needs Playwright and Chromium |
+| `make verify` | Format, Clippy, 181 host tests, repository and documentation checks, the proxy, the WASM ABI, the ISO, and both QEMU boot paths |
+| `make proxy-test` | Builds and tests the Rust fetch proxy, including hostile URLs and size caps |
+| `make wasm` | Builds the Rust module and runs 53 Wasmtime ABI checks |
+| `make preview` | Rebuilds the preview module and runs the same 53 checks against the committed copy |
+| `make preview-browser` | Builds the proxy, then runs 146 Chromium app/hostile checks and 16 proxied-page checks. It needs Playwright and Chromium |
 | `python3 os/scripts/qemu-test.py --app-screenshots docs/images/kernel-pages` | Boots the kernel and runs 67 checks, including five app-page captures |
 
-The Chromium suite covers the browser start page, the local site, styled page
-navigation, the error page, window and launcher motion, and reduced motion. It
-also reports frame cost and writes 5-frame strips. See
-[docs/TESTING.md](docs/TESTING.md) for the full matrix.
+The Chromium app suite opens every app, uses its main action, resizes, moves,
+and closes its window, and covers keyboard, focus loss, empty and 4 KB fields,
+control characters, invalid UTF-8, a 2 KB URL, a 20-step link chain, a
+200-row table, a 5000 px image, rapid clicks, outside clicks, and a drag past
+the edge. It reports peak heap, peak WASM memory, and the slowest frame, and
+fails above 33 ms at 1x CPU. The proxy suite loads Debian, Wikipedia, a proxied
+local page, CSS images, YouTube's blocked page, and the host bridge. See
+[docs/TESTING.md](docs/TESTING.md) for the full matrix and the proof images.
 
 ## Repository map
 
@@ -152,14 +184,16 @@ AGENTS.md                    Contribution and agent rules
 scripts/check_repo.py        Repo, docs, TOML, workflow, syntax, and language checks
 docs/                        Browser, animation, architecture, boot, testing, status, and CI docs
 docs/preview/                WebAssembly preview: HTML, host.js, aurora.wasm, local site
-docs/preview/site/           Three linked local pages, style.css, and two BMP images
+docs/preview/site/           Local pages, style.css, BMP/PNG/JPEG fixtures, chain pages
+tools/proxy/                 Rust fetch proxy, tests, security notes
 docs/index.html              Static project landing page for GitHub Pages
 os/crates/aurora/            no_std core, browser engine, desktop, WM, VFS, shell
 os/crates/aurora-kernel/     x86_64 kernel, hardware, framebuffer UI
 os/crates/aurora-wasm/       Rust-only WebAssembly C ABI
 os/scripts/                  Kernel, WASM, ISO builders and QEMU harness
 os/tests/wasm_smoke.py       Executes the real WASM ABI with Wasmtime
-os/tests/preview_browser.py  Chromium host-to-core test
+os/tests/preview_browser.py  Chromium app, keyboard, and hostile-input test
+os/tests/proxy_browser.py    Chromium real-page and proxy test
 ```
 
 Generated files under `os/target/` and `os/dist/` are ignored by Git. The only

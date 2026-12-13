@@ -163,3 +163,8 @@ footer {
   color: #727a70;
   font-size: 13px;
 }
+
+.pattern {
+  background-image: url("img/pattern.png");
+  background-color: #eef0e8;
+}

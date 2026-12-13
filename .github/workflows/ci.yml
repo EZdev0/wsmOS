@@ -70,7 +70,16 @@ jobs:
           python -m playwright install --with-deps chromium
 
       - name: Test the browser host input path
-        run: make preview-browser
+        run: |
+          set -o pipefail
+          make preview-browser 2>&1 | tee /tmp/preview-browser.log
+
+      - name: Report the failing browser checks
+        if: failure()
+        run: |
+          grep -E "FAIL|BOOT FAILURE|p95|Traceback|Error:" /tmp/preview-browser.log | tail -n 25 | while IFS= read -r line; do
+            echo "::error::$line"
+          done
 
       - name: Upload WebAssembly module
         uses: actions/upload-artifact@v4

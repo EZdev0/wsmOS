@@ -61,7 +61,18 @@ def status(page) -> dict:
 
 
 def ready(page) -> None:
-    page.wait_for_function("window.__wsmo && window.__wsmo.ready()", timeout=20000)
+    try:
+        page.wait_for_function("window.__wsmo && window.__wsmo.ready()", timeout=20000)
+    except Exception:
+        try:
+            info = page.evaluate(
+                "() => ({has: !!window.__wsmo, boot: document.body.innerText.slice(0, 300), "
+                "resources: performance.getEntriesByType('resource').map((r) => r.name).slice(-6)})"
+            )
+        except Exception as exc:  # pragma: no cover - diagnostic path
+            info = str(exc)
+        print(f"BOOT FAILURE: {info}", file=sys.stderr)
+        raise
     # The boot screen accepts Enter only after the Rust core reports readiness.
     page.wait_for_function(
         "window.__wsmo.status().includes('\"ready\":true')", timeout=20000

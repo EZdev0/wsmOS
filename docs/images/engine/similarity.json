@@ -1,0 +1,26 @@
+{
+  "wikipedia-rust": {
+    "phase": "idle",
+    "width": 487,
+    "height": 267,
+    "tolerance": 32,
+    "pixel_share_within_tolerance": 0.8457,
+    "mean_channel_error": 22.81
+  },
+  "debian": {
+    "phase": "idle",
+    "width": 487,
+    "height": 267,
+    "tolerance": 32,
+    "pixel_share_within_tolerance": 0.4077,
+    "mean_channel_error": 94.92
+  },
+  "flex": {
+    "phase": "idle",
+    "width": 487,
+    "height": 267,
+    "tolerance": 32,
+    "pixel_share_within_tolerance": 0.9562,
+    "mean_channel_error": 8.09
+  }
+}

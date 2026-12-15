@@ -1,0 +1,33 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mutation</title>
+<style>
+body { margin: 0; padding: 24px; background: #f7f5ee; color: #1d2a22; font-family: sans-serif; }
+#log { padding: 12px; background: #ffffff; border: 1px solid #b9c9b6; }
+.entry { padding: 4px 0; border-bottom: 1px solid #e2e0d6; }
+</style>
+</head>
+<body>
+<h1>DOM mutation</h1>
+<p><a href="#" id="add">Add entry</a></p>
+<div id="log"></div>
+<script>
+var count = 0;
+document.getElementById('add').addEventListener('click', function () {
+  count = count + 1;
+  var entry = document.createElement('div');
+  entry.className = 'entry';
+  entry.textContent = 'Entry ' + count + ' added after load';
+  document.getElementById('log').appendChild(entry);
+});
+setTimeout(function () {
+  var note = document.createElement('p');
+  note.textContent = 'Timer added this paragraph';
+  document.body.appendChild(note);
+}, 60);
+</script>
+</body>
+</html>

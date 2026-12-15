@@ -3,6 +3,124 @@
 Each entry records a real failure, its root cause, the fix, and the check that
 proves the fix. Dates are Europe/Berlin.
 
+## 2026-12-15 - Clippy read no target config from the repository root
+
+**Symptom.** `make clippy` failed in the WASM step: `getrandom 0.4.4` reported
+that `wasm32-unknown-unknown` needs a backend. The same crate built fine through
+`build-wasm.sh`.
+
+**Root cause.** Cargo reads `.cargo/config.toml` from the current directory and
+its parents, not from the directory of `--manifest-path`. The Makefile and CI
+ran Cargo at the repository root, so they missed `os/.cargo/config.toml` and
+its `getrandom_backend="custom"` flag.
+
+**Fix.** The Clippy steps in the Makefile and in CI now run from `os/`. The
+kernel target flags come from the same file, so both targets get the full
+configuration.
+
+**Verification.** Recorded with the CI run and in `docs/CI.md` after the push.
+
+## 2026-12-14 - WASM memory growth became a 35-70 ms frame
+
+**Symptom.** The Chromium app suite failed its 33 ms guard at a different app
+on each run: Overview at 40.1 ms, Horizon at 46.6 ms, Docs at 50.3 ms, Monitor
+at 70.9 ms, and the 4 KB editor input at 46.3 ms. A first attempt to warm every
+app did not remove the spikes.
+
+**Root cause.** Every slow frame had a new `api.memory.buffer.byteLength`
+(19.0, 19.6, 24.2, 28.5 MB). The page load called `memory.grow` inside the
+frame. The list of apps only looked random because each page crossed a growth
+boundary at a different time.
+
+**Fix.** `desktop_init` reserves 40 MiB of linear memory once, then drops the
+block. The allocator keeps the grown memory and later pages reuse it. The hard
+33 ms guard and the measured work are unchanged.
+
+**Verification.** The app/hostile suite passes 148 checks with slowest frame
+25 ms, no slow frame, and peak WASM memory 44,367,872 bytes. Before the fix the
+same suite reported 35.0, 46.3, 50.3, and 70.9 ms across runs.
+
+**Prevention.** Record `wasmBytes` with every slow frame. A rising size at each
+spike points at memory growth, not layout. Move one-time growth out of the
+interaction window.
+
+**Follow-up.** With growth fixed, the first Browser open still paid two
+35.7-36.2 ms frames to compile the document/flex layout paths. `DesktopSession::new`
+now builds, lays out, and paints one small flex/grid/table document on the
+boot screen. The first Browser open no longer compiles that path in a frame.
+
+## 2026-12-14 - Empty blocks collapsed to 0x0 under Taffy
+
+**Symptom.** Four engine integration tests failed after the Taffy rewrite: a
+bordered box at (10,10) rendered white, scrolled content did not move, a table
+cell clipped three wrapped lines to 10 px, and a centered table sat at x=0.
+The layout probe showed `size=0x0` for every empty block.
+
+**Root cause.** `compute_layout_with_measure` calls the measure callback for
+every leaf node. The callback matched only `Payload::Inline` and returned
+`LayoutOutput::from_outer_size(0x0)` for everything else. That zero replaced
+the style's own width and height, so an empty `<div>`, a spacer, and a replaced
+image leaf all lost their box.
+
+**Fix.** A non-text leaf now goes through `compute_leaf_layout` with a zero
+content size, so Taffy applies the styled width, height, padding, and border.
+A table cell's `height` became a minimum size, and `<center>` centers a
+shrink-to-fit table on a floor whole pixel. The probe was removed after use.
+
+**Verification.** `cargo test -p aurora --test engine` passes 20/20, including
+`block_box_with_border_is_exact`, `scrolling_moves_content`,
+`table_cell_height_is_a_minimum_not_a_clip`, and
+`center_element_centers_shrink_to_fit_tables_but_not_their_text`. The flex,
+grid, table, and article fixtures still pass in the Chromium gate.
+
+**Prevention.** A measure callback must never return a zero outer size for a
+node that has a style. Test an empty block, not only text, before trusting a
+layout tree.
+
+## 2026-12-14 - 2000 nested divs aborted the host test process
+
+**Symptom.** `hostile_inputs_do_not_panic` ended with `has overflowed its
+stack` and SIGABRT under the new layout. A reduced 64 MiB test stack hid it,
+which proved the depth, not the input, was the cause.
+
+**Root cause.** The HTML parser kept 200 nesting levels. Each layout and paint
+level uses a large frame in the Taffy builder, so 200 levels exceeded the
+8 MiB test-thread stack. The old hand layout used smaller frames and had
+passed at 200.
+
+**Fix.** `html::MAX_DEPTH` is 64. The Wikipedia Rust article is 22 levels, so
+real target pages fit with headroom for the WebAssembly stack. Elements past
+the cap stay siblings of the last kept node. The limit is in ENGINE.md and
+BROWSER.md.
+
+**Verification.** The hostile test passes with the default stack and includes
+the 2000-div case. The full host suite and the 4000-node fixture stay green.
+
+**Prevention.** A recursion limit must be derived from the new consumer's
+frame size. Test deep nesting with the default stack after a layout rewrite.
+
+## 2026-12-14 - The engine screenshot pass failed on its first fixture
+
+**Symptom.** `engine_browser.py --screenshots` passed all 36 checks and then
+timed out when it started the captures. The first run also had no proxy, so
+the Wikipedia capture could only fail with CORS.
+
+**Root cause.** The capture pass reused the Browser window and scroll state
+from the long fixture run, and it loaded the preview without `?proxy=`. The
+idle check therefore never saw the new fixture URL, and Wikipedia had no fetch
+path.
+
+**Fix.** The capture pass reloads the preview with the proxy query, presses
+`Enter`, opens a fresh Browser window, and then loads the five captures. The
+gate starts the release proxy on a free local port and stops it in `finally`.
+
+**Verification.** Two consecutive runs wrote all ten PNGs at 1024x768 and
+412x915: Wikipedia Rust, JS list, click reaction, flex, and grid. All 36 checks
+passed in both runs.
+
+**Prevention.** A screenshot pass is a second product session. Reset the page
+and keep the proxy query; do not inherit window state from the assertions.
+
 ## 2026-12-13 - The frame guard measured test-tool stalls as product frames
 
 **Symptom.** The hostile suite passed its checks but reported isolated 37-182 ms

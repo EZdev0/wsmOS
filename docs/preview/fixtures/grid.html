@@ -1,0 +1,28 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Grid layout</title>
+<style>
+body { margin: 0; padding: 24px; background: #f4f1e8; color: #1d2a22; font-family: sans-serif; }
+.grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; padding: 16px; background: #ffffff; border: 2px solid #23412f; }
+.cell { padding: 16px; background: #e8efe6; border: 1px solid #b9c9b6; }
+.span { grid-column: span 2; background: #d8e7d2; }
+.full { grid-column: span 3; background: #23412f; color: #ffffff; }
+h2 { margin: 0 0 6px; font-size: 18px; }
+p { margin: 0; }
+</style>
+</head>
+<body>
+<h1>Grid</h1>
+<div class="grid">
+  <div class="cell"><h2>1</h2><p>first</p></div>
+  <div class="cell"><h2>2</h2><p>second</p></div>
+  <div class="cell"><h2>3</h2><p>third</p></div>
+  <div class="cell span"><h2>4</h2><p>spans two columns</p></div>
+  <div class="cell"><h2>5</h2><p>fifth</p></div>
+  <div class="cell full"><h2>6</h2><p>spans the whole row</p></div>
+</div>
+</body>
+</html>

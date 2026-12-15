@@ -11,16 +11,17 @@ production hardening.
   VBE framebuffer.
 - [x] Timer-driven ring-0 kernel-thread switching, checked by QEMU.
 - [x] Rust compositor, window manager, launcher, themes, and desktop session.
-- [x] HTML and CSS renderer with block, inline, list, table, link, and image
-  layout.
-- [x] Browser app with address bar, history, reload, loading state, error page,
-  and retry.
+- [x] HTML and CSS renderer with a Taffy 0.16 tree: block, inline, flex, grid,
+  float, list, table, link, and image layout.
+- [x] Browser app with address bar, history, reload, loading state, a
+  last-good-document failure policy, and a Monitor browser log.
 - [x] Host fetch bridge for `http://` and `https://` pages.
 - [x] Optional Rust fetch proxy for pages without CORS headers: script and
   cookie removal, URL rewriting, size and address limits.
-- [x] Honest blocked page for YouTube and JavaScript-only pages, with an
-  open-in-real-browser bridge and retry. No faked video.
-- [x] Script stripping. Page scripts never run.
+- [x] Real pages for YouTube and script-heavy sites. Playback stays out; the
+  window toolbar has an open-in-real-browser button. No faked video.
+- [x] Boa 0.22 script sandbox for inline page scripts: DOM, window, timers,
+  selectors, clicks, DOM mutation, and loop/stack/recursion budgets.
 - [x] Three-page local site with a shared stylesheet, BMP/PNG/JPEG fixtures, a
   table, and working links.
 - [x] Time-based motion: boot fade, window open, close, minimise, maximise,
@@ -30,6 +31,7 @@ production hardening.
   build.
 - [x] Self-contained WebAssembly preview. CI re-tests the committed module.
 - [x] Host unit and integration tests, Wasmtime ABI tests, Chromium host test,
+  the 36-check Taffy/Boa fixture gate, a Chromium-vs-OS similarity report,
   repository checks, ISO checks, and QEMU boot checks.
 - [x] English documentation for the browser, animations, testing, status, and
   the desktop Documents app.
@@ -38,15 +40,27 @@ production hardening.
 
 - [x] Add PNG and JPEG decoding. Keep BMP support. Pure Rust, no C, WASM safe.
 - [x] Fetch images from CSS `url()` rules and cache them per page.
-- [ ] Add more CSS: `position`, `display: flex` basics, `max-width` on tables,
-  and simple responsive rules.
+- [x] Flex, grid, floats, gaps, and min/max sizes through Taffy.
+- [x] Real block sizes, table-cell minimum height, and whole-pixel table
+  centering with regression tests.
+- [ ] Add more CSS: `position`, responsive media rules, and richer tables.
 - [ ] Add a second font weight or a real bold face. The current atlas has one
   weight.
 - [ ] Add a link list or focus ring for keyboard-only page navigation.
 
-JavaScript, forms, media playback, and full browser compatibility stay out of
-scope. A page script must never run in the shared core. YouTube remains an
-open-in-browser handoff, not an embedded player.
+The script sandbox runs only in the WebAssembly build, never in the kernel.
+External scripts, forms, workers, and general browser compatibility stay out of
+scope. YouTube remains an open-in-browser handoff, not an embedded player.
+
+## Stage 2: host media bridge (planned)
+
+- [ ] Ask the host to decode a plain MP4 or WebM URL outside the sandbox.
+- [ ] Stream RGBA frames and audio buffers into a Player app.
+- [ ] Measure frame rate and CPU for both formats and record the numbers.
+- [ ] Add animated GIF and WebP after that.
+
+This is a host media feature. It does not make YouTube playable: the player
+needs DRM, signed streams, and page tokens.
 
 ## Next: proxy hardening
 
@@ -89,7 +103,8 @@ open-in-browser handoff, not an embedded player.
 - Single-privilege ring-0 kernel. No process isolation.
 - No persistent kernel disk. The VFS is in memory.
 - No kernel NIC or TLS. Kernel pages are built-in only.
-- No JavaScript. Pages that need it are blocked or look partial.
+- The script sandbox is inline-only and covers the documented DOM subset. No
+  external scripts, `fetch`, forms, workers, storage, or per-script heap cap.
 - No video playback, including YouTube. The supported path opens the real
   browser.
 - The fetch proxy is a local development tool with a documented DNS-rebinding

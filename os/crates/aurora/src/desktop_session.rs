@@ -142,10 +142,9 @@ impl Calculator {
 enum BrowserPhase {
     Idle,
     Loading,
+    /// The last navigation failed. The reason goes to the Monitor log; the
+    /// page area keeps its previous document and never shows an error page.
     Error,
-    /// The document exists but needs JavaScript. The browser shows an honest
-    /// explanation and offers to open the address in the real host browser.
-    Blocked,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,12 +196,24 @@ pub struct DesktopSession {
     editor_status: String,
     calc: Calculator,
     browser_url: String,
+    /// URL of the document that is actually on screen. It differs from
+    /// `browser_url` after a failed load: the address bar shows the failed
+    /// address, while the kept page must resolve its links against its own
+    /// origin.
+    browser_document_url: String,
     browser_input: String,
     browser_focus: bool,
     browser_phase: BrowserPhase,
     browser_loading_start: u32,
     browser_reason: Option<String>,
     browser_html: Option<String>,
+    /// Browser and script log lines. The Monitor app shows them.
+    browser_log: Vec<String>,
+    #[cfg(feature = "script")]
+    next_script_tick: u32,
+    /// Live scripts of the current document (WebAssembly target only).
+    #[cfg(feature = "script")]
+    browser_engine: Option<crate::js::PageEngine>,
     browser_css: Vec<(String, String)>,
     browser_images: Vec<(String, Vec<u8>)>,
     /// Stylesheet `url()` resources that were fetched for this page.
@@ -267,7 +278,7 @@ impl DesktopSession {
         terminal.push_line("wsmOS Aurora desktop - Rust shell, windows, and files");
         terminal.push_line("Click an icon or press Ctrl+K for the launcher.");
         let bounds = DesktopRenderer::window_bounds(width, height);
-        DesktopSession {
+        let session = DesktopSession {
             os,
             wm: WindowManager::new(bounds),
             terminal,
@@ -278,12 +289,18 @@ impl DesktopSession {
             editor_status: String::new(),
             calc: Calculator::default(),
             browser_url: String::from("aurora://start"),
+            browser_document_url: String::from("aurora://start"),
             browser_input: String::from("aurora://start"),
             browser_focus: false,
             browser_phase: BrowserPhase::Idle,
             browser_loading_start: 0,
             browser_reason: None,
             browser_html: None,
+            browser_log: Vec::new(),
+            #[cfg(feature = "script")]
+            next_script_tick: 0,
+            #[cfg(feature = "script")]
+            browser_engine: None,
             browser_css: Vec::new(),
             browser_images: Vec::new(),
             browser_css_images: Vec::new(),
@@ -324,7 +341,31 @@ impl DesktopSession {
             // Every subsystem above is constructed before this value exists,
             // so the boot screen's ready state is structural, not a timer.
             ready: true,
-        }
+        };
+        #[cfg(all(feature = "script", target_arch = "wasm32"))]
+        session.warm_document_path();
+        session
+    }
+
+    /// Compile and run the document layout and paint path once during start.
+    ///
+    /// The WebAssembly host compiles functions lazily. Without this, the first
+    /// Browser open paid two ~36 ms frames to compile Taffy, the text measure
+    /// callback, and the page painter. The boot screen already waits for the
+    /// user, so this one-time cost belongs there. Only the WebAssembly build
+    /// with the script feature runs it; the kernel and host tests do not.
+    #[cfg(all(feature = "script", target_arch = "wasm32"))]
+    fn warm_document_path(&self) {
+        let html = "<body style='margin:0'><div style='display:flex;gap:4px'>\
+            <div style='flex:1'>warm</div><div style='flex:1'>path</div></div>\
+            <div style='display:grid;grid-template-columns:1fr 1fr'>\
+            <div>a</div><div>b</div></div>\
+            <table><tr><td>cell</td></tr></table>\
+            <p>text wraps in the document face</p></body>";
+        let mut page = Page::new("about:warm", html);
+        page.relayout(360);
+        let mut fb = crate::raster::Framebuffer::new(360, 220);
+        page.paint(&mut fb, 0);
     }
 
     pub fn size(&self) -> (i32, i32) {
@@ -346,6 +387,49 @@ impl DesktopSession {
         if self.started_ms.is_none() {
             self.started_ms = Some(ms);
         }
+        self.tick_scripts(ms);
+    }
+
+    /// Run due page timers at most every 50 ms. A timer that changes the DOM
+    /// publishes a new document revision, so the next frame relayouts it.
+    fn tick_scripts(&mut self, now: u32) {
+        #[cfg(feature = "script")]
+        {
+            if now < self.next_script_tick {
+                return;
+            }
+            self.next_script_tick = now.saturating_add(50);
+            let (changed, logs) = {
+                let Some(engine) = self.browser_engine.as_mut() else {
+                    return;
+                };
+                let ran = engine.tick(now);
+                let html = if ran > 0 { Some(engine.html()) } else { None };
+                (html, engine.take_logs())
+            };
+            for line in logs {
+                self.log_browser(line);
+            }
+            if let Some(html) = changed {
+                self.browser_html = Some(html);
+                self.browser_rev = self.browser_rev.wrapping_add(1);
+                self.dirty = true;
+            }
+        }
+        #[cfg(not(feature = "script"))]
+        let _ = now;
+    }
+
+    /// Append one line to the browser log the Monitor app shows.
+    pub fn log_browser(&mut self, line: impl Into<String>) {
+        self.browser_log.push(line.into());
+        if self.browser_log.len() > 50 {
+            self.browser_log.remove(0);
+        }
+    }
+
+    pub fn browser_log(&self) -> &[String] {
+        &self.browser_log
     }
 
     fn clock_ms(&self) -> u32 {
@@ -785,42 +869,26 @@ impl DesktopSession {
         self.browser_pos + 1 < self.browser_history.len()
     }
 
-    fn browser_document(&self) -> (String, String) {
-        if self.browser_phase == BrowserPhase::Error {
-            return (
-                self.browser_url.clone(),
-                crate::pages::browser_error(
-                    &self.browser_url,
-                    self.browser_reason
-                        .as_deref()
-                        .unwrap_or("unknown host error"),
-                ),
-            );
-        }
-        if self.browser_phase == BrowserPhase::Blocked {
-            return (
-                self.browser_url.clone(),
-                crate::pages::browser_blocked(
-                    &self.browser_url,
-                    self.browser_reason
-                        .as_deref()
-                        .unwrap_or("This page needs JavaScript."),
-                ),
-            );
-        }
+    pub fn browser_document(&self) -> (String, String) {
         match &self.browser_html {
-            Some(html) => (self.browser_url.clone(), html.clone()),
+            Some(html) => (self.browser_document_url.clone(), html.clone()),
             None => {
-                if self.browser_url.starts_with("about:")
-                    || self.browser_url.starts_with("aurora://")
+                if self.browser_document_url.starts_with("about:")
+                    || self.browser_document_url.starts_with("aurora://")
                 {
-                    if let Some(html) = crate::pages::builtin(&self.browser_url) {
-                        return (self.browser_url.clone(), html);
+                    if let Some(html) = crate::pages::builtin(&self.browser_document_url) {
+                        return (self.browser_document_url.clone(), html);
                     }
                 }
+                if self.browser_document_url == "aurora://start" {
+                    return (
+                        self.browser_document_url.clone(),
+                        crate::pages::browser_start(),
+                    );
+                }
                 (
-                    String::from("aurora://start"),
-                    crate::pages::browser_start(),
+                    self.browser_document_url.clone(),
+                    String::from("<html><body></body></html>"),
                 )
             }
         }
@@ -828,6 +896,7 @@ impl DesktopSession {
 
     fn browser_set_start(&mut self) {
         self.browser_url = String::from("aurora://start");
+        self.browser_document_url = self.browser_url.clone();
         self.browser_input = self.browser_url.clone();
         self.browser_phase = BrowserPhase::Idle;
         self.browser_reason = None;
@@ -836,6 +905,10 @@ impl DesktopSession {
         self.browser_images.clear();
         self.browser_css_images.clear();
         self.browser_resources.clear();
+        #[cfg(feature = "script")]
+        {
+            self.browser_engine = None;
+        }
         self.browser_rev = self.browser_rev.wrapping_add(1);
         self.dirty = true;
     }
@@ -860,6 +933,7 @@ impl DesktopSession {
         self.scroll = 0;
         if address.starts_with("about:") || address.starts_with("aurora://") {
             self.browser_phase = BrowserPhase::Idle;
+            self.browser_document_url = address.clone();
             self.browser_html = None;
             self.browser_rev = self.browser_rev.wrapping_add(1);
             self.dirty = true;
@@ -867,35 +941,16 @@ impl DesktopSession {
         }
         if !is_fetchable(&address) {
             self.browser_phase = BrowserPhase::Error;
-            self.browser_html = None;
             self.browser_reason = Some(String::from(
                 "Unsupported address. Use http://, https://, or a local .html path.",
             ));
-            self.browser_rev = self.browser_rev.wrapping_add(1);
-            self.dirty = true;
-            return;
-        }
-        // YouTube cannot work without JavaScript, protected media, and the
-        // official player. Do not fetch and pretend: show the exact limit and
-        // hand playback to the real host browser.
-        if is_youtube(&address) {
-            self.browser_phase = BrowserPhase::Blocked;
-            self.browser_html = None;
-            self.browser_reason = Some(String::from(
-                "YouTube needs JavaScript and its protected video player. wsmOS runs no web scripts, so it cannot play YouTube video. Open the page in your real browser instead.",
-            ));
-            self.browser_history.truncate(self.browser_pos + 1);
-            if self.browser_history.last().map(String::as_str) != Some(address.as_str()) {
-                self.browser_history.push(address.clone());
-                self.browser_pos = self.browser_history.len() - 1;
-            }
-            self.browser_rev = self.browser_rev.wrapping_add(1);
+            let reason = self.browser_reason.clone().unwrap_or_default();
+            self.log_browser(format!("address: {reason}"));
             self.dirty = true;
             return;
         }
         self.browser_phase = BrowserPhase::Loading;
         self.browser_loading_start = self.clock_ms();
-        self.browser_html = None;
         self.browser_history.truncate(self.browser_pos + 1);
         if self.browser_history.last().map(String::as_str) != Some(address.as_str()) {
             self.browser_history.push(address.clone());
@@ -910,7 +965,7 @@ impl DesktopSession {
         if href.starts_with('#') {
             return;
         }
-        let target = resolve_resource(&self.browser_url, href);
+        let target = resolve_resource(&self.browser_document_url, href);
         self.browser_open(&target);
     }
 
@@ -967,11 +1022,12 @@ impl DesktopSession {
             };
             if resource.kind == ResourceKind::Document {
                 self.browser_phase = BrowserPhase::Error;
-                self.browser_html = None;
-                self.browser_reason = Some(reason);
+                self.browser_reason = Some(reason.clone());
+                self.log_browser(format!("fetch {}: {reason}", resource.url));
                 self.browser_resources.clear();
                 self.browser_rev = self.browser_rev.wrapping_add(1);
             } else {
+                self.log_browser(format!("fetch {}: {reason}", resource.url));
                 // A failed stylesheet or image still completes the load. Leaving
                 // the phase at Loading here produced a permanent spinner when
                 // any optional resource returned 404, 502, or invalid bytes.
@@ -983,19 +1039,23 @@ impl DesktopSession {
         }
         match resource.kind {
             ResourceKind::Document => {
-                if let Some(reason) = needs_javascript(&resource.url, &text) {
-                    self.browser_phase = BrowserPhase::Blocked;
-                    self.browser_html = None;
-                    self.browser_reason = Some(reason);
-                    self.browser_resources.clear();
-                    self.browser_rev = self.browser_rev.wrapping_add(1);
-                    self.dirty = true;
-                    return;
-                }
-                let stripped = strip_scripts(&text);
-                self.browser_html = Some(stripped.clone());
+                #[cfg(feature = "script")]
+                let rendered = {
+                    let mut engine =
+                        crate::js::PageEngine::new(&text, &resource.url, self.clock_ms());
+                    let html = engine.html();
+                    for line in engine.take_logs() {
+                        self.log_browser(line);
+                    }
+                    self.browser_engine = Some(engine);
+                    html
+                };
+                #[cfg(not(feature = "script"))]
+                let rendered = text.clone();
+                self.browser_html = Some(rendered.clone());
+                self.browser_document_url = resource.url.clone();
                 self.browser_phase = BrowserPhase::Loading;
-                let page = Page::new(&resource.url, &stripped);
+                let page = Page::new(&resource.url, &rendered);
                 for url in &page.stylesheet_urls {
                     let url = resolve_resource(&resource.url, url);
                     if !self.browser_css.iter().any(|(known, _)| known == &url) {
@@ -1231,6 +1291,8 @@ impl DesktopSession {
                         self.browser_forward();
                     } else if DesktopRenderer::browser_reload_rect(rect).contains(x, y) {
                         self.browser_reload();
+                    } else if DesktopRenderer::browser_external_rect(rect).contains(x, y) {
+                        self.action("browser/external");
                     } else if DesktopRenderer::browser_address_rect(rect).contains(x, y) {
                         self.browser_focus = true;
                         self.browser_input = self.browser_url.clone();
@@ -1430,13 +1492,48 @@ impl DesktopSession {
             return;
         };
         self.ensure_pages();
-        let Some(page) = self.pages[app_slot(app)].as_ref() else {
-            return;
-        };
-        let Some(href) = page.hit_test(local_x, local_y) else {
+        #[cfg(feature = "script")]
+        if app == DesktopApp::Browser {
+            let target = self.pages[app_slot(app)]
+                .as_ref()
+                .and_then(|page| page.js_target_at(local_x, local_y));
+            if let Some(id) = target {
+                let now = self.clock_ms();
+                let changed = self
+                    .browser_engine
+                    .as_mut()
+                    .map(|engine| engine.dispatch_click(id, now))
+                    .unwrap_or(false);
+                if changed {
+                    self.sync_engine_dom();
+                    return;
+                }
+            }
+        }
+        let href = self.pages[app_slot(app)]
+            .as_ref()
+            .and_then(|page| page.hit_test(local_x, local_y));
+        let Some(href) = href else {
             return;
         };
         self.handle_href(&href, app);
+    }
+
+    /// Publish the live DOM after a click or timer.
+    #[cfg(feature = "script")]
+    fn sync_engine_dom(&mut self) {
+        let Some(engine) = self.browser_engine.as_mut() else {
+            return;
+        };
+        let html = engine.html();
+        let logs = engine.take_logs();
+        for line in logs {
+            self.log_browser(line);
+        }
+        self.browser_html = Some(html);
+        self.browser_rev = self.browser_rev.wrapping_add(1);
+        self.browser_phase = BrowserPhase::Idle;
+        self.dirty = true;
     }
 
     fn handle_href(&mut self, href: &str, app: DesktopApp) {
@@ -1526,8 +1623,9 @@ impl DesktopSession {
                     || self.browser_url.starts_with("https://") =>
             {
                 let url = self.browser_url.clone();
-                self.open_requests.push(url);
+                self.open_requests.push(url.clone());
                 self.toast("Opening in your browser");
+                self.log_browser(format!("open external: {url}"));
             }
             _ => {}
         }
@@ -1868,7 +1966,6 @@ impl DesktopSession {
                     BrowserPhase::Idle => "idle",
                     BrowserPhase::Loading => "loading",
                     BrowserPhase::Error => "error",
-                    BrowserPhase::Blocked => "blocked",
                 },
                 error: self.browser_reason.as_deref().unwrap_or(""),
                 focus: self.browser_focus,
@@ -2141,6 +2238,14 @@ impl DesktopSession {
                 process.cpu_ticks
             ));
         }
+        body.push_str("<h2>Browser log</h2>");
+        if self.browser_log.is_empty() {
+            body.push_str("<p class=\"dim\">No browser or script messages.</p>");
+        } else {
+            for line in self.browser_log.iter().rev().take(8) {
+                body.push_str(&format!("<p class=\"dim\">{}</p>", escape_html(line)));
+            }
+        }
         body.push_str("<p class=\"dim\">Live scheduler and allocator data, not a picture.</p>");
         (String::from("aurora://monitor"), page("Monitor", &body))
     }
@@ -2261,17 +2366,16 @@ impl DesktopSession {
         out.push_str(",\"input\":");
         push_json_string(&mut out, &self.browser_input);
         out.push_str(&format!(
-            ",\"phase\":\"{}\",\"error\":\"{}\",\"loading\":{},\"pending\":{},\"back\":{},\"forward\":{},\"editing\":{},\"css\":{},\"images\":{},\"cssImages\":{}}},",
+            ",\"phase\":\"{}\",\"error\":",
             match self.browser_phase {
                 BrowserPhase::Idle => "idle",
                 BrowserPhase::Loading => "loading",
                 BrowserPhase::Error => "error",
-                BrowserPhase::Blocked => "blocked",
-            },
-            self.browser_reason
-                .as_deref()
-                .unwrap_or("")
-                .replace('"', "'"),
+            }
+        ));
+        push_json_string(&mut out, self.browser_reason.as_deref().unwrap_or(""));
+        out.push_str(&format!(
+            ",\"loading\":{},\"pending\":{},\"back\":{},\"forward\":{},\"editing\":{},\"css\":{},\"images\":{},\"cssImages\":{}}},",
             self.browser_loading(),
             self.browser_resources.len(),
             self.browser_can_back(),
@@ -2281,6 +2385,14 @@ impl DesktopSession {
             self.browser_images.len(),
             self.browser_css_images.len()
         ));
+        out.push_str("\"browserLog\":[");
+        for (index, line) in self.browser_log.iter().enumerate() {
+            if index > 0 {
+                out.push(',');
+            }
+            push_json_string(&mut out, line);
+        }
+        out.push_str("],");
         out.push_str("\"links\":[");
         if let Some(rect) = self.wm.focused().map(|window| window.rect) {
             if self.wm.focused_app() == Some(DesktopApp::Browser) {
@@ -2393,7 +2505,7 @@ fn fit_rect(rect: Rect, bounds: Rect) -> Rect {
 /// The user manual is the repository's real Markdown, compiled into the
 /// module. The Documents app renders it with a small Markdown reader, so the
 /// desktop and the repository cannot drift apart.
-const DOC_FILES: [(&str, &str, &str); 7] = [
+const DOC_FILES: [(&str, &str, &str); 8] = [
     (
         "Read me",
         "README.md",
@@ -2403,6 +2515,11 @@ const DOC_FILES: [(&str, &str, &str); 7] = [
         "Browser",
         "docs/BROWSER.md",
         include_str!("../../../../docs/BROWSER.md"),
+    ),
+    (
+        "Engine",
+        "docs/ENGINE.md",
+        include_str!("../../../../docs/ENGINE.md"),
     ),
     (
         "Animations",
@@ -2709,83 +2826,6 @@ fn is_fetchable(address: &str) -> bool {
         || (address.ends_with(".html") && !address.contains(char::is_whitespace))
 }
 
-fn is_youtube(address: &str) -> bool {
-    let Ok(url) = Url::parse(address) else {
-        return false;
-    };
-    let host = url.host.trim_end_matches('.').to_ascii_lowercase();
-    host == "youtube.com"
-        || host.ends_with(".youtube.com")
-        || host == "youtu.be"
-        || host == "youtube-nocookie.com"
-        || host.ends_with(".youtube-nocookie.com")
-}
-
-/// Approximate visible text length without a DOM. Script bodies are removed
-/// first, then tags and whitespace are skipped.
-fn visible_text_len(html: &str) -> usize {
-    let stripped = strip_scripts(html);
-    let mut count = 0usize;
-    let mut in_tag = false;
-    let mut previous_space = true;
-    for c in stripped.chars() {
-        match c {
-            '<' => in_tag = true,
-            '>' => in_tag = false,
-            _ if in_tag => {}
-            c if c.is_whitespace() => {
-                if !previous_space {
-                    count += 1;
-                    previous_space = true;
-                }
-            }
-            _ => {
-                count += 1;
-                previous_space = false;
-            }
-        }
-    }
-    count
-}
-
-/// Detect a document that only works with JavaScript. The test is
-/// deliberately conservative: a normal article must not become a warning.
-fn needs_javascript(url: &str, html: &str) -> Option<String> {
-    if is_youtube(url) {
-        return Some(String::from(
-            "YouTube needs JavaScript and its protected video player. wsmOS runs no web scripts, so YouTube video cannot play inside wsmOS.",
-        ));
-    }
-    let lower = html.to_ascii_lowercase();
-    let text = visible_text_len(html);
-    let noscript_gate = lower.contains("<noscript")
-        && lower.contains("javascript")
-        && (lower.contains("enable") || lower.contains("required"));
-    let app_root = [
-        "id=\"root\"",
-        "id='root'",
-        "id=\"app\"",
-        "id='app'",
-        "__next_data__",
-        "ng-app",
-        "data-reactroot",
-        "ytd-app",
-    ]
-    .iter()
-    .any(|marker| lower.contains(marker));
-    if noscript_gate || (app_root && lower.contains("<script") && text < 400) {
-        return Some(String::from(
-            "This page builds its content with JavaScript. wsmOS does not run web scripts, so the page cannot render here.",
-        ));
-    }
-    if lower.contains("<script") && text < 80 && html.len() > 600 {
-        return Some(String::from(
-            "This page returned only a JavaScript shell. wsmOS does not run web scripts, so there is no readable document to show.",
-        ));
-    }
-    None
-}
-
 /// Collect `url(...)` values from CSS. This is a small scanner, not a full CSS
 /// parser; malformed or data URLs are skipped.
 fn css_urls(css: &str) -> Vec<String> {
@@ -2857,59 +2897,84 @@ fn join_relative(base: &str, href: &str) -> String {
     parts.join("/")
 }
 
-fn strip_scripts(html: &str) -> String {
-    let mut out = String::with_capacity(html.len());
-    let mut rest = html;
-    loop {
-        let lower = rest.to_ascii_lowercase();
-        match lower.find("<script") {
-            Some(start) => {
-                out.push_str(&rest[..start]);
-                let after = &rest[start..];
-                match after.to_ascii_lowercase().find("</script>") {
-                    Some(end) => rest = &after[end + "</script>".len()..],
-                    None => break,
-                }
-            }
-            None => {
-                out.push_str(rest);
-                break;
-            }
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::theme::Accent;
 
     #[test]
-    fn youtube_and_javascript_shells_show_the_blocked_page() {
+    fn youtube_is_fetched_normally_instead_of_showing_a_notice() {
         let mut youtube = session();
         youtube.browser_open("https://www.youtube.com/watch?v=abc");
-        assert_eq!(youtube.browser_phase, BrowserPhase::Blocked);
-        let (_, html) = youtube.browser_document();
-        assert!(html.contains("needs JavaScript"));
-        assert!(html.contains("file:action/browser/external"));
-        assert!(html.contains("Try again"));
-        assert!(youtube
-            .browser_error_reason()
-            .unwrap_or("")
-            .contains("video"));
-
-        let mut shell = session();
-        shell.browser_open("https://app.example.com/");
-        let request = shell.take_fetch_requests().remove(0);
-        shell.browser_fetch_result(
-            request.0,
-            true,
-            br#"<html><body><div id="root"></div><script src="app.js"></script></body></html>"#,
+        assert_eq!(youtube.browser_phase, BrowserPhase::Loading);
+        assert_eq!(
+            youtube.take_fetch_requests().remove(0).1,
+            "https://www.youtube.com/watch?v=abc"
         );
-        assert_eq!(shell.browser_phase, BrowserPhase::Blocked);
-        let (_, html) = shell.browser_document();
-        assert!(html.contains("builds its content with JavaScript"));
+        let (_, html) = youtube.browser_document();
+        assert!(!html.contains("needs JavaScript"));
+        assert!(!html.contains("cannot play"));
+    }
+
+    #[test]
+    fn a_failed_document_keeps_the_last_page_and_logs_the_reason() {
+        let mut session = session();
+        session.browser_open("https://example.com/");
+        let document = session.take_fetch_requests().remove(0);
+        session.browser_fetch_result(
+            document.0,
+            true,
+            b"<html><body><h1>Good page</h1><a href=\"next\">next</a></body></html>",
+        );
+        let (url, html) = session.browser_document();
+        assert_eq!(url, "https://example.com/");
+        assert!(html.contains("Good page"));
+
+        session.browser_open("https://example.com/missing");
+        let missing = session.take_fetch_requests().remove(0);
+        session.browser_fetch_result(missing.0, false, b"HTTP 502 Bad Gateway");
+        assert_eq!(session.browser_phase, BrowserPhase::Error);
+        let (url, html) = session.browser_document();
+        assert_eq!(
+            url, "https://example.com/",
+            "failed URL must not rebase the page"
+        );
+        assert!(html.contains("Good page"), "{html}");
+        assert!(!html.contains("Bad Gateway"));
+        assert!(session
+            .browser_log()
+            .iter()
+            .any(|line| line.contains("502")));
+        let (_, monitor) = session.app_page(DesktopApp::Monitor);
+        assert!(monitor.contains("Browser log"));
+        assert!(monitor.contains("502"));
+    }
+
+    #[cfg(feature = "script")]
+    #[test]
+    fn a_fetched_page_runs_its_scripts_and_timers() {
+        let mut session = session();
+        session.browser_open("https://app.example.com/");
+        let document = session.take_fetch_requests().remove(0);
+        session.browser_fetch_result(
+            document.0,
+            true,
+            br#"<html><body><ul id="list"></ul><p id="t">waiting</p><script>
+              var ul = document.getElementById('list');
+              for (var i = 1; i <= 2; i++) {
+                var li = document.createElement('li');
+                li.textContent = 'Item ' + i;
+                ul.appendChild(li);
+              }
+              setTimeout(function () { document.getElementById('t').textContent = 'done'; }, 30);
+            </script></body></html>"#,
+        );
+        let (_, html) = session.browser_document();
+        assert!(html.contains("Item 1"), "{html}");
+        assert!(html.contains("Item 2"), "{html}");
+        session.set_time(500);
+        let (_, html) = session.browser_document();
+        assert!(html.contains("done"), "{html}");
     }
 
     #[test]

@@ -1,0 +1,25 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flex layout</title>
+<style>
+body { margin: 0; padding: 24px; background: #f4f1e8; color: #1d2a22; font-family: sans-serif; }
+h1 { margin: 0 0 18px; font-size: 26px; }
+.row { display: flex; gap: 16px; padding: 18px; background: #ffffff; border: 2px solid #23412f; }
+.card { flex-grow: 1; flex-basis: 0; padding: 14px; background: #e8efe6; border: 1px solid #b9c9b6; }
+.card h2 { margin: 0 0 8px; font-size: 20px; }
+.card p { margin: 0; line-height: 1.5; }
+.wide { flex-grow: 2; }
+</style>
+</head>
+<body>
+<h1>Flex row</h1>
+<div class="row">
+  <div class="card"><h2>One</h2><p>Equal grow with a zero basis.</p></div>
+  <div class="card wide"><h2>Two</h2><p>This card grows twice as much and wraps its text inside the measured width.</p></div>
+  <div class="card"><h2>Three</h2><p>Gap, padding, and border all reach the engine.</p></div>
+</div>
+</body>
+</html>

@@ -9,3 +9,10 @@ lto = true
 codegen-units = 1
 panic = "abort"
 debug = false
+
+# Keep os/target small. Host tests and Clippy use the dev profile; full DWARF
+# debug info and incremental caches made that directory grow to 4.7 GB. Line
+# tables are enough for a failing test, and one build cache is enough.
+[profile.dev]
+debug = 1
+incremental = false

@@ -1,0 +1,22 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Runaway loop</title>
+<style>
+body { margin: 0; padding: 28px; background: #f7f5ee; color: #1d2a22; font-family: sans-serif; }
+</style>
+</head>
+<body>
+<h1>Before the loop</h1>
+<p>The script below never returns on its own.</p>
+<script>
+var spins = 0;
+while (true) {
+  spins = spins + 1;
+}
+</script>
+<p id="after">after the loop</p>
+</body>
+</html>

@@ -5,8 +5,8 @@
 //! buffer* (`result_ptr` / `result_len`) which the host must copy immediately.
 //!
 //! The module is single threaded; all state lives in one `State` instance.
-#![no_std]
-
+// The preview links the JavaScript sandbox from the shared core, so this
+// crate uses `std` on wasm32-unknown-unknown. The C ABI below is unchanged.
 extern crate alloc;
 
 use alloc::format;
@@ -23,9 +23,27 @@ use core::cell::UnsafeCell;
 #[global_allocator]
 static ALLOC: dlmalloc::GlobalDlmalloc = dlmalloc::GlobalDlmalloc;
 
-#[panic_handler]
-fn panic(_: &core::panic::PanicInfo) -> ! {
-    core::arch::wasm32::unreachable()
+/// The sandbox needs `Math.random`; getrandom 0.4 asks the embedder for it.
+/// The module is single threaded and has no entropy source, so this is a
+/// deterministic xorshift stream, not a cryptographic generator.
+#[unsafe(no_mangle)]
+unsafe extern "Rust" fn __getrandom_v03_custom(
+    dest: *mut u8,
+    len: usize,
+) -> Result<(), getrandom::Error> {
+    use core::sync::atomic::{AtomicU64, Ordering};
+    static STATE: AtomicU64 = AtomicU64::new(0x9e37_79b9_7f4a_7c15);
+    // SAFETY: getrandom passes a writable buffer of `len` bytes.
+    let out = unsafe { core::slice::from_raw_parts_mut(dest, len) };
+    let mut state = STATE.load(Ordering::Relaxed);
+    for byte in out {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        *byte = (state >> 24) as u8;
+    }
+    STATE.store(state, Ordering::Relaxed);
+    Ok(())
 }
 
 // The host owns the network. The core asks for a URL and the host delivers
@@ -125,11 +143,26 @@ fn json_str(out: &mut String, v: &str) {
 
 // ----------------------------------------------------------------- desktop
 
+/// Reserve the browser's peak heap before any measured frame.
+///
+/// WASM linear memory grows in large chunks. A growth during a page load
+/// showed up as a single 35-70 ms frame in the Chromium gate, at a different
+/// app each run. The chunk stays with the module after `drop`, so later
+/// pages reuse it instead of growing inside a frame. The reserve is 40 MiB;
+/// the measured peak before it was about 31 MiB.
+fn reserve_heap() {
+    const RESERVE: usize = 40 * 1024 * 1024;
+    let block = vec![0u8; RESERVE];
+    std::hint::black_box(block.len());
+    drop(block);
+}
+
 /// Create the desktop session at the host's logical canvas size.
 #[no_mangle]
 pub extern "C" fn desktop_init(width: i32, height: i32) -> i32 {
     let width = width.clamp(280, 4096);
     let height = height.clamp(240, 4096);
+    reserve_heap();
     st().desktop = Some(DesktopSession::new(width, height));
     0
 }
@@ -246,6 +279,13 @@ pub extern "C" fn desktop_animating() -> i32 {
 #[no_mangle]
 pub extern "C" fn desktop_status_json() -> i32 {
     ret_str(&desk().status_json())
+}
+
+/// The rendered document as HTML after scripts. This is a test and debugging
+/// hook; the preview host reads it only from its read-only automation object.
+#[no_mangle]
+pub extern "C" fn desktop_browser_html() -> i32 {
+    ret_str(&desk().browser_document().1)
 }
 
 #[no_mangle]

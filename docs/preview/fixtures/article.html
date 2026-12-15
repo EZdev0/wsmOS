@@ -1,0 +1,56 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Long article</title>
+<style>
+body { margin: 0; background: #f7f5ee; color: #1d2a22; font-family: serif; }
+article { max-width: 680px; margin: 0 auto; padding: 32px 28px 64px; }
+h1 { font-size: 38px; line-height: 1.15; margin: 0 0 8px; }
+h2 { font-size: 24px; margin: 28px 0 8px; border-bottom: 1px solid #d9d5c6; padding-bottom: 4px; }
+p { font-size: 17px; line-height: 1.6; margin: 0 0 14px; }
+blockquote { margin: 18px 0; padding: 8px 16px; border-left: 3px solid #23412f; color: #3a4a40; }
+code { background: #e8efe6; padding: 1px 4px; }
+pre { background: #e8efe6; padding: 12px; overflow: hidden; }
+</style>
+</head>
+<body>
+<article>
+<h1>Tides, wind, and the long reading</h1>
+<p>This fixture exists to prove that a long document wraps its text at the
+measured content width, keeps its heading margins, and scrolls without losing
+a line. The paragraph is deliberately long enough to cross several lines at a
+desktop width and many more at phone width.</p>
+<h2>First section</h2>
+<p>A layout engine must measure text before it can place anything after it.
+Every line of this paragraph is one measured run. The wrapping point comes
+from the shaped line width, not from a fixed character count, so a narrow
+column wraps sooner and a wide column wraps later.</p>
+<p>A second paragraph checks the vertical rhythm: margins collapse to the
+larger value, the next heading keeps its own top margin, and the text never
+overlaps the rule below the heading.</p>
+<h2>Second section</h2>
+<blockquote>A table, a flex row, and a grid are different layout algorithms
+that must agree on the same box model.</blockquote>
+<p>Inline code such as <code>display: grid</code> keeps the line height of the
+surrounding text. A preformatted block below keeps its own line breaks and
+does not wrap on whitespace.</p>
+<pre>fn main() {
+    let tide = 1.82;
+    println!("{tide}");
+}</pre>
+<h2>Third section</h2>
+<p>The rest of this article is ordinary prose, repeated with small changes so
+the page is longer than the window. Scrolling must move the painted document
+without moving the toolbar, and the link below must stay clickable after the
+scroll.</p>
+<p><a href="fixtures/flex.html">Open the flex fixture</a></p>
+<p>Reading is the oldest test of a renderer. A page that cannot hold a column
+of text cannot hold a manual, a forum thread, or an encyclopedia article.</p>
+<p>The end of the fixture is here. If you can read this line after a scroll,
+the document flowed past the first viewport and the scroll offset reached the
+remaining content.</p>
+</article>
+</body>
+</html>

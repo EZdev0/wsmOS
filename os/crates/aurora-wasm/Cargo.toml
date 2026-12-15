@@ -8,5 +8,6 @@ license = "MIT"
 crate-type = ["cdylib"]
 
 [dependencies]
-aurora = { path = "../aurora" }
+aurora = { path = "../aurora", features = ["script"] }
 dlmalloc = { version = "0.2", features = ["global"] }
+getrandom = "0.4"

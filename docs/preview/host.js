@@ -435,7 +435,7 @@ async function start() {
     const imports = { env: { host_fetch: hostFetch, host_open_external: hostOpenExternal } };
     const module = await WebAssembly.instantiate(await response.arrayBuffer(), imports);
     api = module.instance.exports;
-    for (const name of ["desktop_init", "desktop_tick", "desktop_render", "desktop_pointer", "desktop_key", "desktop_animating", "desktop_status_json", "desktop_browser_open", "aurora_fetch_result"]) {
+    for (const name of ["desktop_init", "desktop_tick", "desktop_render", "desktop_pointer", "desktop_key", "desktop_animating", "desktop_status_json", "desktop_browser_html", "desktop_browser_open", "aurora_fetch_result"]) {
       if (typeof api[name] !== "function") throw new Error("the module is missing " + name + "; run make preview");
     }
     api.desktop_init(canvas.width, canvas.height);
@@ -465,6 +465,11 @@ async function start() {
 window.__wsmo = {
   status: function () {
     return status();
+  },
+  browserHtml: function () {
+    if (!api || !api.desktop_browser_html) return "";
+    const length = api.desktop_browser_html();
+    return decoder.decode(new Uint8Array(api.memory.buffer, api.result_ptr(), length));
   },
   ready: function () {
     return started;

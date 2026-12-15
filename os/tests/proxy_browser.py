@@ -186,22 +186,18 @@ def main() -> int:
             check("the proxied page fetches its PNG and JPEG", current["browser"]["images"] >= 2, current["browser"])
             check("CSS url() images are fetched", current["browser"]["cssImages"] >= 1, current["browser"])
 
-            youtube = navigate(page, "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
-            check("YouTube shows the blocked page", youtube["browser"]["phase"] == "blocked", youtube["browser"])
-            check("the YouTube reason names JavaScript and video", "JavaScript" in youtube["browser"]["error"] and "video" in youtube["browser"]["error"], youtube["browser"]["error"])
-            check(
-                "the YouTube page offers both actions",
-                any(link["href"] == "file:action/browser/external" for link in youtube["links"])
-                and any(link["href"] == "file:action/browser/retry" for link in youtube["links"]),
-                youtube["links"][:4],
-            )
+            # YouTube is a normal fetch now. The real page or a network error
+            # is acceptable here; a JavaScript notice page is not.
             page.evaluate("window.__opened = null; window.open = (url) => { window.__opened = url; return null; };")
-            external = next(link for link in youtube["links"] if link["href"] == "file:action/browser/external")
-            page.mouse.click(external["x"] + external["w"] / 2, external["y"] + external["h"] / 2)
+            youtube = navigate(page, "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+            check("YouTube shows no notice page", youtube["browser"]["phase"] in ("idle", "error"), youtube["browser"])
+            check("the YouTube reason never names JavaScript", "JavaScript" not in youtube["browser"]["error"], youtube["browser"]["error"])
+            window = next(item for item in youtube["windows"] if item["app"] == "Horizon")
+            page.mouse.click(window["x"] + window["w"] - 75, window["y"] + 38 + 22)
             page.wait_for_timeout(250)
             opened = page.evaluate("window.__opened")
             check(
-                "Open in your browser calls the host bridge",
+                "the chrome button calls the host bridge",
                 opened == "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
                 opened,
             )
@@ -220,7 +216,7 @@ def main() -> int:
                     navigate(shot, "https://www.debian.org/")
                     shot.screenshot(path=str(args.screenshots / f"proxied-page-{suffix}.png"))
                     navigate(shot, "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
-                    shot.screenshot(path=str(args.screenshots / f"youtube-blocked-{suffix}.png"))
+                    shot.screenshot(path=str(args.screenshots / f"youtube-page-{suffix}.png"))
                     navigate(shot, "site/image-test.html")
                     shot.screenshot(path=str(args.screenshots / f"png-image-page-{suffix}.png"))
                     shot_context.close()

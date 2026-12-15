@@ -32,7 +32,13 @@ pub struct Document {
 }
 
 /// Maximum element nesting depth kept by the tree builder.
-pub const MAX_DEPTH: usize = 200;
+///
+/// Layout and painting are recursive. 200 levels used more than the host
+/// test thread's 8 MiB stack and aborted on a hostile page. 64 covers the
+/// real articles this renderer targets (Wikipedia's Rust article is 22) with
+/// headroom for the WebAssembly stack. Deeper elements stay siblings of the
+/// last kept node instead of nesting further.
+pub const MAX_DEPTH: usize = 64;
 const VOID: &[&str] = &[
     "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
     "track", "wbr",

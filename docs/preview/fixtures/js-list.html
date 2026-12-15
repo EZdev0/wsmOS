@@ -1,0 +1,30 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Script list</title>
+<style>
+body { margin: 0; padding: 24px; background: #f7f5ee; color: #1d2a22; font-family: serif; }
+h1 { margin: 0 0 16px; font-size: 30px; }
+ul { margin: 0; padding-left: 24px; }
+li { padding: 6px 0; border-bottom: 1px solid #d9d5c6; }
+.done { color: #2f6b4f; }
+</style>
+</head>
+<body>
+<h1>Built by JavaScript</h1>
+<ul id="list"></ul>
+<script>
+var list = document.getElementById('list');
+var names = ['Alpha', 'Beta', 'Gamma', 'Delta', 'Epsilon'];
+for (var i = 0; i < names.length; i++) {
+  var item = document.createElement('li');
+  item.textContent = (i + 1) + '. ' + names[i];
+  if (i === 2) item.className = 'done';
+  list.appendChild(item);
+}
+document.title = 'Script list (' + names.length + ')';
+</script>
+</body>
+</html>

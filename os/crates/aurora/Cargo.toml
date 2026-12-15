@@ -12,3 +12,20 @@ font8x8 = { version = "0.3", default-features = false }
 zune-core = { version = "0.5.4", default-features = false }
 zune-png = { version = "0.5.2", default-features = false }
 zune-jpeg = { version = "0.5.15", default-features = false }
+# CSS layout: block, flexbox and grid. no_std + alloc.
+taffy = { version = "0.16.1", default-features = false, features = [
+    "taffy_tree",
+    "block_layout",
+    "flexbox",
+    "grid",
+    "float_layout",
+    "content_size",
+] }
+# A JavaScript engine for fetched pages. The feature is enabled by the
+# WebAssembly build only; the kernel has no std and no script engine.
+boa_engine = { version = "0.22.0", optional = true }
+getrandom = { version = "0.4", optional = true }
+
+[features]
+default = []
+script = ["dep:boa_engine", "dep:getrandom"]

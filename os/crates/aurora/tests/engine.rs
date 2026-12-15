@@ -281,3 +281,18 @@ fn center_element_centers_shrink_to_fit_tables_but_not_their_text() {
     assert_eq!(fb.get(start + width - 1, 2), 0x00ff00);
     assert_eq!(fb.get(start + width, 2), 0xffffff);
 }
+
+#[test]
+fn a_long_document_is_taller_than_its_viewport() {
+    let mut html = String::from("<html><body>");
+    for i in 0..300 {
+        html.push_str(&format!("<p>row {i}</p>"));
+    }
+    html.push_str("</body></html>");
+    let (page, _) = render(&html, 800, 400);
+    assert!(
+        page.content_height() > 3000,
+        "height {}",
+        page.content_height()
+    );
+}

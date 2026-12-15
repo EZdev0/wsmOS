@@ -11,10 +11,52 @@ pub enum Display {
     None,
     Block,
     Inline,
+    /// An inline-level box that establishes its own formatting context.
+    InlineBlock,
+    Flex,
+    Grid,
     ListItem,
     Table,
     TableRow,
     TableCell,
+}
+
+/// `flex-direction`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FlexDir {
+    Row,
+    RowReverse,
+    Column,
+    ColumnReverse,
+}
+
+/// `justify-content`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Justify {
+    Start,
+    Center,
+    End,
+    SpaceBetween,
+    SpaceAround,
+    SpaceEvenly,
+}
+
+/// `align-items`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AlignItems {
+    Start,
+    Center,
+    End,
+    Stretch,
+    Baseline,
+}
+
+/// One track of `grid-template-columns`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct GridTrack {
+    /// 0 = px, 1 = percent, 2 = fr, 3 = auto.
+    pub unit: u8,
+    pub value: i32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -51,7 +93,23 @@ pub struct ComputedStyle {
     pub border_color: u32,
     pub width: Length,
     pub height: Length,
+    pub min_width: Length,
+    pub min_height: Length,
     pub max_width: Length,
+    pub max_height: Length,
+    pub flex_dir: FlexDir,
+    pub flex_wrap: bool,
+    pub justify: Justify,
+    pub align_items: AlignItems,
+    pub gap: i32,
+    pub flex_grow: f32,
+    pub flex_basis: Length,
+    /// 0 = none, 1 = left, 2 = right.
+    pub float: u8,
+    pub grid_cols: [GridTrack; 6],
+    pub grid_col_n: u8,
+    /// `grid-column: span N`.
+    pub grid_span: u8,
     pub pre: bool,
     pub list_none: bool,
     pub hidden: bool,
@@ -77,7 +135,21 @@ impl ComputedStyle {
             border_color: 0x000000,
             width: Length::Auto,
             height: Length::Auto,
+            min_width: Length::Auto,
+            min_height: Length::Auto,
             max_width: Length::Auto,
+            max_height: Length::Auto,
+            flex_dir: FlexDir::Row,
+            flex_wrap: false,
+            justify: Justify::Start,
+            align_items: AlignItems::Stretch,
+            gap: 0,
+            flex_grow: 0.0,
+            flex_basis: Length::Auto,
+            float: 0,
+            grid_cols: [GridTrack { unit: 3, value: 0 }; 6],
+            grid_col_n: 0,
+            grid_span: 0,
             pre: false,
             list_none: false,
             hidden: false,
@@ -394,10 +466,12 @@ fn apply(st: &mut ComputedStyle, name: &str, val: &str, parent: &ComputedStyle) 
         "display" => {
             st.display = match lv.as_str() {
                 "none" => Display::None,
-                "block" | "flex" | "grid" | "flow-root" | "table-row-group"
-                | "table-header-group" | "table-footer-group" | "table-caption" => Display::Block,
-                "inline" | "inline-block" | "inline-flex" | "inline-grid" | "contents"
-                | "inline-table" => Display::Inline,
+                "block" | "flow-root" | "table-row-group" | "table-header-group"
+                | "table-footer-group" | "table-caption" => Display::Block,
+                "flex" => Display::Flex,
+                "grid" => Display::Grid,
+                "inline" | "contents" | "inline-table" => Display::Inline,
+                "inline-block" | "inline-flex" | "inline-grid" => Display::InlineBlock,
                 "list-item" => Display::ListItem,
                 "table" => Display::Table,
                 "table-row" => Display::TableRow,
@@ -608,6 +682,134 @@ fn apply(st: &mut ComputedStyle, name: &str, val: &str, parent: &ComputedStyle) 
                 st.max_width = Length::Auto;
             }
         }
+        "min-width" => {
+            if let Some(l) = parse_len(&lv, fs) {
+                st.min_width = l;
+            } else if lv == "none" || lv == "auto" {
+                st.min_width = Length::Auto;
+            }
+        }
+        "min-height" => {
+            if let Some(l) = parse_len(&lv, fs) {
+                st.min_height = l;
+            } else if lv == "none" || lv == "auto" {
+                st.min_height = Length::Auto;
+            }
+        }
+        "max-height" => {
+            if let Some(l) = parse_len(&lv, fs) {
+                st.max_height = l;
+            } else if lv == "none" {
+                st.max_height = Length::Auto;
+            }
+        }
+        "flex-direction" => {
+            st.flex_dir = match lv.as_str() {
+                "row-reverse" => FlexDir::RowReverse,
+                "column" => FlexDir::Column,
+                "column-reverse" => FlexDir::ColumnReverse,
+                _ => FlexDir::Row,
+            }
+        }
+        "flex-wrap" => st.flex_wrap = lv.starts_with("wrap"),
+        "justify-content" => {
+            st.justify = match lv.as_str() {
+                "center" => Justify::Center,
+                "flex-end" | "end" | "right" => Justify::End,
+                "space-between" => Justify::SpaceBetween,
+                "space-around" => Justify::SpaceAround,
+                "space-evenly" => Justify::SpaceEvenly,
+                _ => Justify::Start,
+            }
+        }
+        "align-items" => {
+            st.align_items = match lv.as_str() {
+                "center" => AlignItems::Center,
+                "flex-end" | "end" => AlignItems::End,
+                "flex-start" | "start" => AlignItems::Start,
+                "baseline" => AlignItems::Baseline,
+                _ => AlignItems::Stretch,
+            }
+        }
+        "gap" | "row-gap" | "column-gap" => {
+            if let Some(Length::Px(p)) = split_top(&lv).first().and_then(|t| parse_len(t, fs)) {
+                st.gap = p.max(0);
+            }
+        }
+        "flex-grow" => {
+            if let Some((n, _)) = parse_num(&lv) {
+                st.flex_grow = (n as f32 / 1000.0).clamp(0.0, 100.0);
+            }
+        }
+        "flex-basis" => {
+            if lv != "auto" {
+                if let Some(l) = parse_len(&lv, fs) {
+                    st.flex_basis = l;
+                }
+            }
+        }
+        "flex" => {
+            let parts = split_top(&lv);
+            if let Some((n, _)) = parts.first().and_then(|t| parse_num(t)) {
+                if *parts.first().unwrap_or(&"") != "auto" {
+                    st.flex_grow = (n as f32 / 1000.0).clamp(0.0, 100.0);
+                }
+            }
+            if let Some(last) = parts.last() {
+                if *last != "auto" && !last.chars().all(|c| c.is_ascii_digit()) {
+                    if let Some(l) = parse_len(last, fs) {
+                        st.flex_basis = l;
+                    }
+                }
+            }
+        }
+        "float" => {
+            st.float = match lv.as_str() {
+                "left" => 1,
+                "right" => 2,
+                _ => 0,
+            }
+        }
+        "grid-template-columns" => {
+            let mut tracks = [GridTrack { unit: 3, value: 0 }; 6];
+            let mut n = 0usize;
+            let push = |t: GridTrack, tracks: &mut [GridTrack; 6], n: &mut usize| {
+                if *n < tracks.len() {
+                    tracks[*n] = t;
+                    *n += 1;
+                }
+            };
+            for token in split_top(&lv) {
+                if let Some(inner) = token
+                    .strip_prefix("repeat(")
+                    .and_then(|t| t.strip_suffix(')'))
+                {
+                    let mut parts = inner.splitn(2, ',');
+                    let count = parts
+                        .next()
+                        .and_then(|c| c.trim().parse::<usize>().ok())
+                        .unwrap_or(0)
+                        .min(6);
+                    if let Some(track) = parts.next().and_then(grid_track) {
+                        for _ in 0..count {
+                            push(track, &mut tracks, &mut n);
+                        }
+                    }
+                } else if let Some(track) = grid_track(token) {
+                    push(track, &mut tracks, &mut n);
+                }
+            }
+            st.grid_cols = tracks;
+            st.grid_col_n = n as u8;
+        }
+        "grid-column" => {
+            let value = lv.trim();
+            if let Some(rest) = value.strip_prefix("span") {
+                if let Ok(n) = rest.trim().parse::<u8>() {
+                    st.grid_span = n.clamp(1, 6);
+                }
+            }
+        }
         "white-space" => st.pre = lv.starts_with("pre"),
         "list-style" | "list-style-type" => {
             st.list_none = lv.split_whitespace().any(|t| t == "none")
@@ -616,6 +818,33 @@ fn apply(st: &mut ComputedStyle, name: &str, val: &str, parent: &ComputedStyle) 
         "visibility" => st.hidden = lv == "hidden" || lv == "collapse",
         _ => {}
     }
+}
+
+fn grid_track(token: &str) -> Option<GridTrack> {
+    let t = token.trim();
+    if t == "auto" {
+        return Some(GridTrack { unit: 3, value: 0 });
+    }
+    if let Some(v) = t.strip_suffix("fr") {
+        return Some(GridTrack {
+            unit: 2,
+            value: (v.trim().parse::<f32>().ok()? * 1000.0) as i32,
+        });
+    }
+    if let Some(v) = t.strip_suffix('%') {
+        return Some(GridTrack {
+            unit: 1,
+            value: v.trim().parse::<i32>().ok()?,
+        });
+    }
+    parse_len(t, 16).map(|l| match l {
+        Length::Px(p) => GridTrack {
+            unit: 0,
+            value: p.max(0),
+        },
+        Length::Percent(p) => GridTrack { unit: 1, value: p },
+        Length::Auto => GridTrack { unit: 3, value: 0 },
+    })
 }
 
 fn side(name: &str) -> usize {

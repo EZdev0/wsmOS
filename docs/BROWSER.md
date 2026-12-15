@@ -17,8 +17,13 @@ The toolbar has these controls:
 - A Reload button. It loads the current address again.
 - An address field. It shows the current URL, or the text you type.
 - A **Go** button. It loads the text in the address field.
+- An **open in real browser** button. It hands the current address to the
+  host's real browser through `host_open_external`. This is window chrome, not
+  page content, so the document stays exactly as rendered.
 - A loading bar. It fills while the document and its resources load.
-- An error state. The field border turns red.
+- A failed load keeps the last good document. The field border turns red, and
+  the reason is written to the Monitor app's browser log. No error page
+  replaces the document.
 
 The start page is `aurora://start`. It links to the local site. Enter a full
 `http://` or `https://` URL to load a network page. A bare host such as
@@ -53,6 +58,10 @@ HTML:
 - External stylesheets with `<link rel="stylesheet" href="...">`.
 - Inline `style` attributes and `<style>` blocks.
 
+Layout uses Taffy 0.16.1: block flow, flex, grid, floats, tables, margins,
+padding, borders, min/max sizes, and text measured with the bitmap font. The
+full list and the exact versions are in [ENGINE.md](ENGINE.md).
+
 CSS:
 
 - Class, ID, tag, and descendant selectors.
@@ -85,14 +94,37 @@ replaced by its alt placeholder; it does not fail the page. Images wider than
 the text column scale to fit. The layout caps an image box at 4000 px high, so
 a 5000 px tall image decodes and the page still scrolls.
 
+## Script sandbox
+
+The WebAssembly build embeds Boa 0.22 and runs the page's inline scripts
+against a live DOM. The API, the selector subset, and every limit are in
+[ENGINE.md](ENGINE.md). The important consequences:
+
+- A real click on a link or button dispatches the page listener, and the
+  layout updates after the DOM changes.
+- `setTimeout` and `clearTimeout` run on the page clock. Timers run at most
+  every 50 ms.
+- A script that throws is logged in Monitor. The parsed document stays visible.
+- A runaway loop is stopped by the loop budget. The desktop keeps responding.
+
+External `<script src>` is not fetched. `<script>` bodies delivered through the
+proxy are removed by the proxy's sanitiser, so proxied pages run no scripts;
+same-origin pages and fixtures do. This is a documented limit, not an in-OS
+notice.
+
+The kernel does not link Boa. Its Browser keeps the built-in pages.
+
 ## What the renderer does not support
 
-- JavaScript. The session removes every `<script>` block before it parses the
-  document. Scripts never run.
-- Forms, inputs, buttons, and form submission.
-- Audio and video.
-- Web fonts. The renderer uses its built-in atlas. The atlas has one weight, so
-  `font-weight` is parsed but bold text may not look heavier.
+- External script files, ES modules, `fetch`, `XMLHttpRequest`, `Worker`, web
+  storage, cookies, and form submission.
+- HTML nesting deeper than 64 levels. Layout and painting are recursive; the
+  parser keeps further elements as siblings so a hostile page cannot abort the
+  process.
+- Audio and video. The media bridge is planned for Stage 2.
+- Web fonts. The renderer uses its built-in atlas. The atlas has one weight
+  and covers ASCII 32-126; accented letters outside it get a blank half-width
+  advance. `font-weight` is parsed but bold text may not look heavier.
 - Remote assets other than the document, its external stylesheets, `<img>`
   images, and CSS `url()` images.
 - CSS `@import`.
@@ -129,42 +161,28 @@ Read [the proxy README](../tools/proxy/README.md) for flags and endpoints and
 a development tool, not an anonymity service. Its DNS-rebinding TOCTOU risk is
 documented and not fixed.
 
-## JavaScript-only pages
+## YouTube and script-heavy pages
 
-A page that needs scripts cannot render honestly. The session detects these
-cases and shows a blocked page instead of an empty document:
+YouTube is fetched and rendered. Its real HTML, CSS, and images go through
+Taffy and the sandbox; the page never becomes a wall of text about the engine.
+Playback cannot work: the official player needs DOM media, DRM, and protected
+stream URLs, and YouTube's terms forbid a third-party player. The toolbar's
+open-in-real-browser button starts the host browser for the current address.
 
-- YouTube hosts are blocked before any fetch. The page states that video
-  playback cannot run inside wsmOS.
-- A document with a `<noscript>` gate, an app-root marker (`id="root"`,
-  `id="app"`, `data-reactroot`, `ng-app`, `__next_data__`), or very little
-  visible text plus scripts shows the blocked page.
-
-The blocked page names the site and reason and offers two actions:
-
-- **Open in your browser** queues a host bridge request. In the WASM preview the
-  adapter drains it during the real pointer or key event, so the browser keeps
-  the user gesture and may open a tab. The page then stays visible.
-- **Try again** reloads the URL.
-
-The kernel has no host browser to open. Its blocked page keeps the explanation
-and the retry action.
-
-This is not a full browser. Sites that render some server HTML but need
-scripts for the rest can still look incomplete; the browser does not invent
-content and does not run the script.
+A script-heavy page that returns only a shell renders that shell. If the page
+script builds the rest, the sandbox builds it too. If a script fails, the
+already parsed content stays and the reason is logged in Monitor.
 
 ## Why YouTube cannot play
 
-The official YouTube player is JavaScript and DOM media. Streams are protected
-and use signed URLs and player tokens that the page script obtains. A browser
-`fetch` cannot read the media cross-origin, and YouTube's terms do not allow a
-separate player that bypasses the page. wsmOS has no script engine, DOM, media
-pipeline, or codec stack. A frame-decoding bridge would be a new media product,
-not a browser fix, and would still need permitted stream access.
+The official YouTube player is JavaScript and DOM media. Streams use signed
+URLs and player tokens that the page script obtains. A browser `fetch` cannot
+read the media cross-origin, and YouTube's terms do not allow a separate player
+that bypasses the page. wsmOS has no media pipeline or codec stack. wsmOS does
+not fake a frame.
 
-The honest result is the blocked page with **Open in your browser**. No video
-is faked, and no empty player is drawn.
+Stage 2 plans a host media bridge for a plain MP4 or WebM URL, not for YouTube.
+See [ROADMAP.md](ROADMAP.md).
 
 ## The fetch path
 
@@ -193,10 +211,10 @@ The Rust session owns the request state. The host owns the socket. The path is:
 
    `ok` is 1 for a document and 0 for a failure. On failure, the bytes hold a
    short reason. The host frees the buffer.
-6. The session matches the ID to its queued resource. A document is stripped
-   of scripts, checked for a JavaScript gate, parsed, and laid out. Its external
-   stylesheets, `<img>` images, and CSS `url()` images are queued as new
-   resources. A stylesheet is added to the page. An image is decoded from its
+6. The session matches the ID to its queued resource. A document is parsed,
+   its inline scripts run in the sandbox, its DOM is serialised back, and the
+   Taffy layout runs. Its external stylesheets, `<img>` images, and CSS `url()`
+   images are queued as new resources. A stylesheet is added to the page. An image is decoded from its
    bytes and added under its raw `src`.
 7. When the queue is empty, the page leaves the loading state. A failed
    stylesheet or image completes the load with a fallback; it cannot leave the
@@ -229,23 +247,21 @@ pages. The browser resolves these relative links in the session, so the site
 works when the preview is served from any path. The site uses no JavaScript
 and no remote URL.
 
-## Errors, blocked pages, and retry
+## Errors and the Monitor log
 
-A document failure shows an error page. The page has:
+There is no error page and no blocked page inside the OS. A failed document:
 
-- The heading **This page could not be loaded**.
-- The URL that failed.
-- The reason from the host, such as `Failed to fetch`, `HTTP 403`, or a TLS
-  message.
-- A **Retry** link and a **Browser start page** link.
-- A short note that the host did not return a usable document.
+- keeps the last good document in the window, or an empty document area on the
+  first load;
+- keeps that document's own URL as the base for its links, while the address
+  field shows the failed address;
+- turns the address border red;
+- writes one line to the Monitor app's **Browser log**, for example
+  `fetch https://example.com/: HTTP 502 Bad Gateway`.
 
-A JavaScript-only site shows a different page: what blocked it, why, **Open in
-your browser**, and **Try again**.
-
-The window is never blank. A stylesheet or image failure does not replace the
-document. The document stays visible with its fallback style or an image
-placeholder.
+The same log receives script errors (`js script 1: ...`), a stopped runaway
+loop (`stopped by the loop budget`), failed resources, and external opens. The
+status JSON exposes it as `browserLog` for the tests.
 
 Common reasons:
 
@@ -255,29 +271,36 @@ Common reasons:
 | `HTTP 403` | The server refused the request, or the preview session is not authorised |
 | `HTTP 404` | The path does not exist on the server |
 | `Only http and https addresses can be fetched` | A non-network scheme reached the host bridge |
-| YouTube/JavaScript message | The page needs scripts that wsmOS does not run |
+| `stopped by the loop budget` | A page script exceeded 500,000 loop iterations |
 
 ## Tests
 
 `python3 os/tests/wasm_smoke.py` calls the real module under Wasmtime. It covers
-53 checks, including the browser fetch state, a failed resource that must settle
-the spinner, the blocked external-open queue, image decoding, and the desktop
-session.
+61 checks, including the browser fetch state, a failed document that keeps the
+last page, the script list, a click, a timer, the runaway budget, the external
+open button, image decoding, and the desktop session.
 
-`make preview-browser` builds the proxy and runs two Chromium suites:
+`make preview-browser` builds the proxy and runs three Chromium suites:
 
-- `os/tests/preview_browser.py` runs 146 app, keyboard, and hostile-input
+- `os/tests/preview_browser.py` runs 148 app, keyboard, and hostile-input
   checks. It opens every app, uses the main action, resizes, moves, and closes
   the window, and covers focus loss, empty and 4 KB fields, control characters,
   invalid UTF-8, a 2 KB URL, a 20-step chain, a 200-row table, a 5000 px image,
   rapid clicks, outside clicks, and a drag past the edge. It reports peak heap,
   peak WASM memory, and the slowest frame; a frame above 33 ms at 1x fails.
-- `os/tests/proxy_browser.py` runs 16 checks against a local proxy and real
-  sites: Debian, Wikipedia, a proxied local page, a CSS image, YouTube's blocked
-  page, and the host open bridge.
+- `os/tests/proxy_browser.py` runs 15 checks against a local proxy and real
+  sites: Debian, Wikipedia, a proxied local page, a CSS image, YouTube's real
+  page or a network error, and the host open bridge.
+- `os/tests/engine_browser.py` runs 36 checks for the Taffy and Boa fixture
+  gate: JS-built list, click, timer, DOM mutation, throwing script, runaway
+  loop, 4000 nodes, 300 links, flex, grid, table, and article, at 1024x768 and
+  412x915. It writes the ten engine captures to `docs/images/engine/`.
+
+`python3 os/tests/layout_similarity.py` writes the Chromium reference, the OS
+render, the difference image, and the pixel share to `docs/images/engine/`.
 
 Proof images are in `docs/images/browser/`:
 `proxied-page-1024x768.png`, `proxied-page-412x915.png`,
-`youtube-blocked-1024x768.png`, `youtube-blocked-412x915.png`,
+`youtube-page-1024x768.png`, `youtube-page-412x915.png`,
 `png-image-page-1024x768.png`, `png-image-page-412x915.png`,
 `proxy-running-1024x768.png`, and `proxy-running-412x915.png`.

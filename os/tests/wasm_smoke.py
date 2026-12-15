@@ -300,8 +300,7 @@ def main() -> int:
     check("a blocked fetch produces an error state", failed["phase"] == "error", str(failed))
     check("the error state carries the reason", "CORS" in failed["error"], str(failed))
 
-    # YouTube is detected before a fetch. The page explains the limit and its
-    # "Open in your browser" link drains through the host bridge synchronously.
+    # Start a clean desktop and open the Browser through the launcher.
     exports["desktop_init"](store, 900, 600)
     for _ in range(20):
         exports["desktop_render"](store)
@@ -313,17 +312,79 @@ def main() -> int:
         desktop_key("", ord(character))
     desktop_key("Enter")
     exports["desktop_render"](store)
+
+    # YouTube is fetched like any page. Its real content renders; the host's
+    # "open in real browser" action is a toolbar button, not a page notice.
     call("desktop_browser_open", "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+    exports["desktop_tick"](store, 220)
+    youtube = json.loads(result_text(exports["desktop_status_json"](store)))["browser"]
+    check("YouTube is fetched instead of blocked", youtube["phase"] in ("loading", "idle") and "blocked" not in str(youtube), str(youtube))
+    youtube_id = requested[-1][0]
+    youtube_html = (
+        "<html><body><h1>Rick Astley - Never Gonna Give You Up</h1>"
+        "<p id='views'>loading</p><script>"
+        "document.getElementById('views').textContent = '1,600,000,000 views';"
+        "</script></body></html>"
+    )
+    call("aurora_fetch_result", youtube_id, 1, youtube_html)
+    exports["desktop_tick"](store, 300)
+    youtube = json.loads(result_text(exports["desktop_status_json"](store)))["browser"]
+    check("the YouTube page renders its real content", youtube["phase"] == "idle" and youtube["error"] == "", str(youtube))
+    check("no page reason mentions JavaScript", "JavaScript" not in youtube["error"], str(youtube))
+    html_now = result_text(exports["desktop_browser_html"](store))
+    check("the loaded page keeps its fetched content", "Never Gonna Give You Up" in html_now, html_now[:200])
+    windows = json.loads(result_text(exports["desktop_status_json"](store)))["windows"]
+    horizon = next(window for window in windows if window["app"] == "Horizon")
+    ex = horizon["x"] + horizon["w"] - 90 + 15
+    ey = horizon["y"] + 38 + 7 + 15
+    exports["desktop_pointer"](store, 0, ex, ey)
+    exports["desktop_pointer"](store, 2, ex, ey)
+    check("the chrome button opens the address in the real browser", opened == ["https://www.youtube.com/watch?v=dQw4w9WgXcQ"], str(opened))
+
+    # The JavaScript sandbox builds a list, reacts to a click, and runs a timer.
+    call("desktop_browser_open", "https://app.example.com/")
+    exports["desktop_tick"](store, 400)
+    app_id = requested[-1][0]
+    call("aurora_fetch_result", app_id, 1, (
+        "<html><body><ul id='list'></ul><a id='go' href='#'>go</a><p id='t'>waiting</p>"
+        "<script>var ul=document.getElementById('list');"
+        "for(var i=1;i<=3;i++){var li=document.createElement('li');li.textContent='Row '+i;ul.appendChild(li);}"
+        "document.getElementById('go').addEventListener('click',function(){this.textContent='clicked';"
+        "document.getElementById('go').classList.add('hit');});"
+        "setTimeout(function(){document.getElementById('t').textContent='timer fired';},100);"
+        "</script></body></html>"
+    ))
+    exports["desktop_tick"](store, 500)
+    app = json.loads(result_text(exports["desktop_status_json"](store)))["browser"]
+    check("the script page settles", app["phase"] == "idle", str(app))
+    html_now = result_text(exports["desktop_browser_html"](store))
+    check("the script built its list", "Row 3" in html_now, html_now[:300])
+    check("the timer fired", "timer fired" in html_now, html_now[:300])
     exports["desktop_render"](store)
-    youtube = json.loads(result_text(exports["desktop_status_json"](store)) or "null")["browser"]
-    check("YouTube shows the blocked phase", youtube["phase"] == "blocked", str(youtube))
-    check("the YouTube reason names JavaScript and video", "JavaScript" in youtube["error"] and "video" in youtube["error"], str(youtube))
-    links = json.loads(result_text(exports["desktop_status_json"](store)) or "null")["links"]
-    check("the blocked page offers open and retry actions", any(link["href"] == "file:action/browser/external" for link in links) and any(link["href"] == "file:action/browser/retry" for link in links), str(links))
-    external = next(link for link in links if link["href"] == "file:action/browser/external")
-    exports["desktop_pointer"](store, 0, external["x"] + external["w"] // 2, external["y"] + external["h"] // 2)
-    exports["desktop_pointer"](store, 2, external["x"] + external["w"] // 2, external["y"] + external["h"] // 2)
-    check("the open action reaches the host bridge", opened == ["https://www.youtube.com/watch?v=dQw4w9WgXcQ"], str(opened))
+    links = json.loads(result_text(exports["desktop_status_json"](store)))["links"]
+    go = next(link for link in links if link["href"].endswith("#"))
+    print("DEBUG go", go, "scroll", json.loads(result_text(exports["desktop_status_json"](store)))["scroll"])
+    exports["desktop_pointer"](store, 0, go["x"] + go["w"] // 2, go["y"] + go["h"] // 2)
+    exports["desktop_pointer"](store, 2, go["x"] + go["w"] // 2, go["y"] + go["h"] // 2)
+    print("DEBUG log", json.loads(result_text(exports["desktop_status_json"](store)))["browserLog"])
+    html_now = result_text(exports["desktop_browser_html"](store))
+    check("a real click runs the page listener", "clicked" in html_now and "hit" in html_now, html_now[:300])
+
+    # A runaway loop is stopped by the step budget and keeps the page usable.
+    call("desktop_browser_open", "https://loop.example.com/")
+    exports["desktop_tick"](store, 600)
+    loop_id = requested[-1][0]
+    call("aurora_fetch_result", loop_id, 1, (
+        "<html><body><h1>loop</h1><script>while (true) {}</script>"
+        "<p>after the loop</p></body></html>"
+    ))
+    exports["desktop_tick"](store, 800)
+    loop = json.loads(result_text(exports["desktop_status_json"](store)))["browser"]
+    check("the runaway loop does not freeze the page", loop["phase"] == "idle", str(loop))
+    logs = json.loads(result_text(exports["desktop_status_json"](store)))["browserLog"]
+    check("the sandbox budget is reported in the Monitor log", any("budget" in line.lower() for line in logs), logs)
+    html_now = result_text(exports["desktop_browser_html"](store))
+    check("the page after a stopped script keeps its content", "after the loop" in html_now, html_now[:200])
 
     print(f"\n{passed} Wasmtime smoke checks passed")
     return 0

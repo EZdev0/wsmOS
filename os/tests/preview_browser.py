@@ -896,8 +896,11 @@ def main() -> int:
             page.wait_for_timeout(1800)
             current = status(page)
             check("a blocked fetch shows the error phase", current["browser"]["phase"] == "error", current["browser"])
-            check("the error page states the reason", bool(current["browser"]["error"]), current["browser"])
-            check("the error page offers Retry and Start", any(link["href"] == "file:action/browser/retry" for link in current["links"]) and any(link["href"] == "file:action/browser/start" for link in current["links"]), current["links"][:4])
+            check("the failed load states the reason", bool(current["browser"]["error"]), current["browser"])
+            check("no Retry or Start action appears in the page", not any(link["href"].startswith("file:action/") for link in current["links"]), current["links"][:4])
+            check("the failed load keeps the last page", "Tideglass Studio" in page.evaluate("window.__wsmo.browserHtml()"), "last page lost")
+            check("the kept page keeps its own link base", bool(current["links"]) and not any("blocked.invalid" in link["href"] for link in current["links"]), current["links"][:3])
+            check("the failure reason reaches the Monitor log", any("blocked.invalid" in line for line in current["browserLog"][-6:]), current["browserLog"][-3:])
 
             # Reduced motion is a real switch, not a paint trick.
             page.keyboard.press("Control+t")
@@ -1009,8 +1012,12 @@ def main() -> int:
             suite_page.keyboard.press("Enter")
             suite_page.wait_for_timeout(500)
             # One app warm-up lets the browser compile the hot WASM paths.
-            # Peak memory stays from page load; the frame-cost window starts
-            # after this, so a cold JIT frame cannot mask or fail the run.
+            # Session start already laid out and painted a document, so the
+            # first Browser open does not pay that compile. The 40 MiB heap
+            # reserve keeps later pages from paying a memory-growth stall
+            # inside a frame. Peak memory stays from page load; the frame-cost
+            # window starts after this, so a cold JIT frame cannot mask or fail
+            # the run. The hard 33 ms guard is unchanged.
             open_app(suite_page, "Terminal", "Terminal")
             suite_page.keyboard.press("Control+w")
             suite_page.wait_for_timeout(200)

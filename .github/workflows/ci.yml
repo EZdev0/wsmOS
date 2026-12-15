@@ -49,11 +49,15 @@ jobs:
       - name: Test no_std Rust core
         run: cargo test --manifest-path os/Cargo.toml -p aurora
 
+      - name: Test the JavaScript sandbox feature
+        run: cargo test --manifest-path os/Cargo.toml -p aurora --features script
+
       - name: Run Clippy on supported targets (warnings are errors)
+        working-directory: os
         run: |
-          cargo clippy --manifest-path os/Cargo.toml -p aurora --all-targets -- -D warnings
-          cargo clippy --manifest-path os/Cargo.toml -p aurora-wasm --target wasm32-unknown-unknown -- -D warnings
-          cargo clippy --manifest-path os/Cargo.toml -p aurora-kernel --target x86_64-unknown-none -- -D warnings
+          cargo clippy -p aurora --all-targets -- -D warnings
+          cargo clippy -p aurora-wasm --target wasm32-unknown-unknown -- -D warnings
+          cargo clippy -p aurora-kernel --target x86_64-unknown-none -- -D warnings
 
       - name: Test the Rust fetch proxy
         run: |

@@ -21,19 +21,21 @@ and the desktop animates from a millisecond clock.
 - A software desktop: boot screen, glass top bar, dock, launcher, ten apps,
   and a floating window manager with open, focus, close, minimise, maximise,
   move, resize, and cycle.
-- A page renderer for HTML and CSS. It parses the document, applies styles,
-  lays out blocks, lists, tables, links, and images, and paints every pixel in
-  Rust.
+- A page renderer for HTML and CSS with **Taffy 0.16.1** layout: block, flex,
+  grid, floats, tables, min/max sizes, and wrapped text. It paints every pixel
+  in Rust.
 - A browser with an address bar, Go, back, forward, reload, a loading state,
-  and an error page with Retry. It fetches pages through a small host bridge.
+  and an **open in real browser** toolbar button. It fetches pages through a
+  small host bridge.
+- A **Boa 0.22** script sandbox in the WebAssembly build: `window`, `document`,
+  timers, a selector subset, events on real clicks, and a loop/stack budget.
+  A runaway script is stopped and logged in Monitor; it cannot freeze the
+  desktop.
 - An optional Rust fetch proxy in `tools/proxy/` for pages that do not send
   CORS headers. It removes scripts and cookies, rewrites links and images, and
   adds CORS. The preview works with or without it.
 - PNG, JPEG, and BMP image decoding in pure Rust. CSS `url()` images use the
   same fetch path as `<img src>`.
-- An honest blocked page for YouTube and JavaScript-only pages. It names the
-  reason and offers **Open in your browser** and **Try again**. It never shows
-  a blank window and never fakes video playback.
 - A local three-page site under `docs/preview/site/`. It uses one shared
   stylesheet, image fixtures, and a table. It needs no network.
 - A WebAssembly preview where the host only copies the RGBA framebuffer to one
@@ -41,12 +43,15 @@ and the desktop animates from a millisecond clock.
   Rust pixels.
 - Documentation in this repository and inside the desktop Documents app.
 
-No JavaScript runs inside a page. Scripts are removed before the parser sees
-the document. The only JavaScript in the repository is `docs/preview/host.js`.
-It copies pixels, forwards input, fetches URLs for the browser bridge, and
-stores the VFS and theme in `localStorage`.
+There is no notice page inside the OS. A failed fetch keeps the last good
+document and writes its reason to the Monitor app. YouTube is fetched and laid
+out like any page; playback stays outside wsmOS and the toolbar can hand the
+address to the host's real browser. The kernel does not link the script sandbox
+because it has no `std`; its Browser keeps the built-in `aurora://` pages.
 
 Read [docs/BROWSER.md](docs/BROWSER.md) for the renderer and fetch path.
+Read [docs/ENGINE.md](docs/ENGINE.md) for Taffy, Boa, the sandbox budget, the
+similarity measurements, and the WASM size.
 Read [docs/ANIMATIONS.md](docs/ANIMATIONS.md) for every duration and easing.
 
 ## Run in the browser
@@ -67,8 +72,8 @@ boot screen. Click a desktop icon, a dock slot, or use `Ctrl+K` for the
 launcher.
 
 The Browser app opens on `aurora://start`. Select **Tideglass Studio** to load
-the local site. Use the address field for a network page. A failed fetch shows
-the error page with the reason and a Retry action.
+the local site. Use the address field for a network page. A failed fetch keeps
+the last good document and writes the reason to the Monitor app.
 
 To load real pages that do not send CORS headers, start the fetch proxy and
 open the preview with its address:
@@ -134,18 +139,20 @@ kernel and opens the Terminal in the browser preview.
 
 ## Current limits
 
-- JavaScript, forms, media elements, and web fonts are not supported. The
-  renderer removes scripts and does not execute them. A page whose visible
-  content depends on scripts shows the blocked page, not a blank frame.
-- YouTube playback cannot work inside wsmOS. The official player needs
-  JavaScript, DOM media, and protected stream URLs. The blocked page offers
-  **Open in your browser**, which opens the URL outside wsmOS.
+- The script sandbox runs inline scripts only. `<script src>` is not fetched,
+  and there is no `fetch`, form submission, `Worker`, or web storage API.
+- The sandbox has loop, recursion, stack, script-size, and DOM caps, but no
+  per-script JavaScript heap quota. See [docs/ENGINE.md](docs/ENGINE.md).
+- YouTube playback cannot work inside wsmOS. The official player needs DOM
+  media, DRM, and protected stream URLs, and its terms forbid third-party
+  players. The page content renders, and the toolbar's external-open button
+  starts the host's real browser. No page shows a notice about the engine.
 - PNG, JPEG, and BMP decode in pure Rust. A 5000 px image decodes, its layout
   box is capped at 4000 px, and the page scrolls. Images above the decoder
   limits show the alt placeholder instead of failing the page.
 - Cross-origin pages need CORS headers unless the fetch proxy is used. A CORS,
-  TLS, DNS, offline, or HTTP failure shows the error page with the reason. It
-  never shows a blank window.
+  TLS, DNS, offline, or HTTP failure keeps the last good document and logs the
+  reason in Monitor. The first load of a session stays empty on failure.
 - The proxy is a local development tool. It is not an anonymity service, it
   has no login state, and it must not be exposed to the internet. DNS
   rebinding remains a documented residual risk.
@@ -153,18 +160,20 @@ kernel and opens the Terminal in the browser preview.
 - The VFS is in memory. The browser host saves a snapshot in `localStorage`.
 - The kernel is a single-privilege ring-0 prototype. It has no process
   isolation and no UEFI or SMP boot.
-- The font atlas has one weight. CSS `font-weight` is parsed, but bold text
-  may look the same as normal text.
+- The font atlas has one weight and covers ASCII 32-126. Accented letters
+  outside that range get a blank half-width advance. CSS `font-weight` is
+  parsed, but bold text may look the same as normal text.
 
 ## Tests
 
 | Command | What it checks |
 | --- | --- |
-| `make verify` | Format, Clippy, 181 host tests, repository and documentation checks, the proxy, the WASM ABI, the ISO, and both QEMU boot paths |
+| `make verify` | Format, Clippy, 191 host tests, repository and documentation checks, the proxy, the WASM ABI, the ISO, and both QEMU boot paths |
 | `make proxy-test` | Builds and tests the Rust fetch proxy, including hostile URLs and size caps |
-| `make wasm` | Builds the Rust module and runs 53 Wasmtime ABI checks |
-| `make preview` | Rebuilds the preview module and runs the same 53 checks against the committed copy |
-| `make preview-browser` | Builds the proxy, then runs 146 Chromium app/hostile checks and 16 proxied-page checks. It needs Playwright and Chromium |
+| `make wasm` | Builds the Rust module and runs 61 Wasmtime ABI checks |
+| `make preview` | Rebuilds the preview module and runs the same 61 checks against the committed copy |
+| `make preview-browser` | Builds the proxy, then runs 148 Chromium app/hostile checks, 15 proxied-page checks, and 36 engine checks. It needs Playwright and Chromium |
+| `make engine-browser` | Runs only the Taffy and Boa fixture gate, including the real Wikipedia article through the proxy |
 | `python3 os/scripts/qemu-test.py --app-screenshots docs/images/kernel-pages` | Boots the kernel and runs 67 checks, including five app-page captures |
 
 The Chromium app suite opens every app, uses its main action, resizes, moves,
@@ -173,7 +182,9 @@ control characters, invalid UTF-8, a 2 KB URL, a 20-step link chain, a
 200-row table, a 5000 px image, rapid clicks, outside clicks, and a drag past
 the edge. It reports peak heap, peak WASM memory, and the slowest frame, and
 fails above 33 ms at 1x CPU. The proxy suite loads Debian, Wikipedia, a proxied
-local page, CSS images, YouTube's blocked page, and the host bridge. See
+local page, CSS images, YouTube's real page or a network error, and the host
+bridge. The engine suite loads 13 fixtures, checks real clicks and timers, stops
+a runaway loop, and renders 4000 nodes and 300 links. See
 [docs/TESTING.md](docs/TESTING.md) for the full matrix and the proof images.
 
 ## Repository map
@@ -194,10 +205,14 @@ os/scripts/                  Kernel, WASM, ISO builders and QEMU harness
 os/tests/wasm_smoke.py       Executes the real WASM ABI with Wasmtime
 os/tests/preview_browser.py  Chromium app, keyboard, and hostile-input test
 os/tests/proxy_browser.py    Chromium real-page and proxy test
+os/tests/engine_browser.py   Taffy and script fixture gate in Chromium
+os/tests/layout_similarity.py Chromium-vs-OS pixel comparison and diff images
 ```
 
 Generated files under `os/target/` and `os/dist/` are ignored by Git. The only
 committed WebAssembly file is `docs/preview/aurora.wasm`, the preview module.
+The dev profile keeps line-table debug info and disables incremental caches,
+so `os/target/` stays small. `make clean` removes the target and dist output.
 Read [the merge record](docs/MERGE.md), [the audit](docs/AUDIT.md), and
 [the reference review](docs/REFERENCE_REVIEW.md) for provenance.
 

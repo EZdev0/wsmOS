@@ -34,7 +34,8 @@
 //! | `sched`    | preemptive priority round-robin scheduler model                |
 //! | `mem`      | bitmap physical frame allocator                                |
 //! | `shell`    | the `Os` object and its command interpreter                    |
-#![cfg_attr(not(test), no_std)]
+// The WebAssembly build links the JavaScript sandbox, which needs `std`.
+#![cfg_attr(all(not(test), not(feature = "script")), no_std)]
 #![forbid(unsafe_code)]
 
 extern crate alloc;
@@ -49,6 +50,8 @@ pub mod html;
 pub mod http;
 pub mod image;
 pub mod input;
+#[cfg(feature = "script")]
+pub mod js;
 pub mod layout;
 pub mod mem;
 pub mod pages;

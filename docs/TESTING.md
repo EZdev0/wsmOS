@@ -13,11 +13,12 @@ Run every command from the repository root.
 | `make fmt-check` | Whole-workspace `rustfmt --check` | Rust stable with rustfmt |
 | `cargo test --manifest-path os/Cargo.toml -p aurora` | Host unit and integration tests: URL, HTTP, HTML, CSS, layout, images, browser history, desktop session, window manager, launcher, themes, VFS, shell, animations, and reduced motion | Rust stable |
 | `make clippy` | Shared core, WASM target, and kernel target with `-D warnings` | Rust targets installed |
-| `make wasm` | Builds the Rust module and runs 53 Wasmtime ABI checks, including the browser fetch path | Rust WASM target, Python Wasmtime |
-| `make preview` | Rebuilds the module, copies it to `docs/preview/aurora.wasm`, and runs the same 53 checks against the committed copy | Rust WASM target, Python Wasmtime |
+| `make wasm` | Builds the Rust module and runs 61 Wasmtime ABI checks, including the browser fetch path, scripts, and the sandbox budget | Rust WASM target, Python Wasmtime |
+| `make preview` | Rebuilds the module, copies it to `docs/preview/aurora.wasm`, and runs the same 61 checks against the committed copy | Rust WASM target, Python Wasmtime |
 | `make proxy` | Builds the Rust fetch proxy in release mode | Rust stable |
 | `make proxy-test` | Runs 13 unit and 10 integration proxy tests plus Clippy. Covers rewriting, script removal, redirects, size caps, cookies, private addresses, and upstream errors | Rust stable |
-| `make preview-browser` | Builds the proxy, starts a local server, and drives the real `host.js` in Chromium. Runs the 146-check app/hostile suite and the 16-check proxied-page suite | Playwright and Chromium |
+| `make preview-browser` | Builds the proxy, starts a local server, and drives the real `host.js` in Chromium. Runs the 148-check app/hostile suite, the 15-check proxied-page suite, and the 36-check engine suite | Playwright and Chromium |
+| `make engine-browser` | Runs only the 36-check Taffy and Boa fixture gate, with the real Wikipedia article through the proxy | Playwright and Chromium |
 | `make kernel` | Builds the freestanding kernel ELF image | Rust kernel target, `objcopy` |
 | `make tools` | Extracts GRUB, xorriso, and QEMU under the ignored `os/.tools/` prefix when the host has no root access | Python 3.11+, network, `dpkg-deb` |
 | `make image` | Builds the GRUB BIOS ISO. It checks the El Torito boot record and rejects a data-only image | Kernel tools, GRUB tools, `xorriso` |
@@ -39,9 +40,10 @@ rejects a data-only ISO, boots the forced `grub-mkimage` + `xorriso` fallback,
 and rebuilds the primary image at the end.
 
 The gate prints its own counts. Treat the printed result as the source of
-truth for the host suites. The fixed counts in this document are 181 host
-tests, 53 Wasmtime checks, 146 Chromium app/hostile checks, 16 proxied-page
-checks, and 67 kernel checks with app screenshots.
+truth for the host suites. The fixed counts in this document are 171 unit and
+20 integration host tests with the script feature (163 + 20 without it), 61
+Wasmtime checks, 148 Chromium app/hostile checks, 15 proxied-page checks, 36
+engine checks, and 67 kernel checks with app screenshots.
 
 ## What is asserted
 
@@ -75,7 +77,7 @@ The host suite covers:
 ### Wasmtime ABI checks
 
 `make wasm` calls the real compiled module. It does not use a mock or a
-hand-written WAT file. The 53 checks cover:
+hand-written WAT file. The 61 checks cover:
 
 - Version, shell, VFS, URL, HTTP, browser layout, pixel render, link hit test,
   and browser history.
@@ -90,7 +92,9 @@ hand-written WAT file. The 53 checks cover:
   - The status reports an idle page with one stylesheet and one image.
   - A failed delivery reports the error state and the reason.
   - A failed image delivery settles the page instead of leaving a spinner.
-  - YouTube reports the blocked phase with both actions.
+  - YouTube is fetched as a normal page; no notice page exists.
+  - An inline script builds a list, a real click reaches its listener, a timer
+    fires, and a runaway loop stops at the sandbox budget.
   - The open-in-browser request reaches the host queue during an input event.
 
 `make preview` runs the same suite against `docs/preview/aurora.wasm`. A stale
@@ -99,7 +103,7 @@ committed module therefore fails.
 ### Chromium host test
 
 `python3 os/tests/preview_browser.py` executes the real `host.js` in Chromium
-against a local static server. Its 146 checks cover:
+against a local static server. Its 148 checks cover:
 
 - Boot readiness, `Enter`, the desktop, the icons, and the launcher shortcut
   before the first pointer click.
@@ -111,19 +115,32 @@ against a local static server. Its 146 checks cover:
   UTF-8, a 2048-character URL, a 20-step real link chain, a huge page, a
   200-row table, a 5000 px image, rapid repeated clicks, clicks outside every
   window, and a window drag past the screen edge.
-- Browser blocking: YouTube shows the reason and both actions; local pages
-  still load after the hostile sequence.
+- Failed loads: a bad address keeps the last good page and reaches the error
+  phase; local pages still load after the hostile sequence.
 - Animations: p95 and max frame cost, 5-frame strips, and reduced motion.
 - Memory and time: peak JS heap, peak WASM memory, and the slowest frame are
   reported. A frame above 33 ms at 1x CPU fails the run.
 - No third-party request and no page error.
 
+`python3 os/tests/engine_browser.py` drives the Taffy and Boa gate. Its 36
+checks cover:
+
+- A JavaScript list, a click reaction, a timer, `clearTimeout`, DOM mutation,
+  and a throwing script that keeps its parsed page.
+- A runaway loop that stops, is logged, and leaves the desktop responsive.
+- Flex grow and wrap, grid tracks and spans, a painted table, and a long
+  scrolled article.
+- 4000 nodes under the WASM heap cap and 300 links that stay clickable.
+- A real Wikipedia article through the proxy, plus captures at 1024x768 and
+  412x915.
+
 `python3 os/tests/proxy_browser.py` starts a local upstream server and the
-proxy. Its 16 checks cover:
+proxy. Its 15 checks cover:
 
 - `https://example.com` and `https://www.wikipedia.org` through `/fetch`.
 - A proxied local page with styling, a CSS `url()` image, and local PNG/JPEG.
-- YouTube's blocked page with **Open in your browser** and **Try again**.
+- YouTube's real page or a network error, with **open in real browser** in the
+  window chrome and no in-page notice.
 - The host open bridge and the proxy status page.
 - The same suite writes the 1024x768 and 412x915 proof images.
 
@@ -256,9 +273,10 @@ python3 os/scripts/qemu-test.py --evidence-dir docs/images
 **Repository, Rust, and WebAssembly verification** runs the repository checks
 (including Python and bash syntax and the preview boundary), `rustfmt
 --check`, host tests, target-aware Clippy with `-D warnings`, the WebAssembly
-build, 53 Wasmtime checks, the committed preview module's ABI checks, and the
+build, 61 Wasmtime checks, the committed preview module's ABI checks, and the
 WASM artifact upload. It also runs the proxy unit and integration tests and
-`make preview-browser`, which builds the proxy and runs both Chromium suites.
+`make preview-browser`, which builds the proxy and runs all three Chromium
+suites.
 
 **QEMU boot verification** installs GRUB and QEMU, builds the images, boots both
 primary paths, rejects a data-only ISO, and builds and boots the forced

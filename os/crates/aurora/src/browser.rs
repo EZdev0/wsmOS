@@ -106,6 +106,38 @@ impl Page {
         self.hovered
     }
 
+    /// The script element under a document coordinate, if any. The layout
+    /// records one box for each element that has an event listener.
+    pub fn js_target_at(&self, x: i32, y: i32) -> Option<u32> {
+        let hit =
+            |bx: i32, by: i32, bw: i32, bh: i32| x >= bx && x < bx + bw && y >= by && y < by + bh;
+        let id_of = |node| {
+            self.doc
+                .attr(node, "data-js")
+                .and_then(|value| value.trim().parse::<u32>().ok())
+        };
+        for (node, bx, by, bw, bh) in self.layout.node_boxes.iter().rev() {
+            if hit(*bx, *by, *bw, *bh) {
+                if let Some(id) = id_of(*node) {
+                    return Some(id);
+                }
+            }
+        }
+        for link in self.layout.links.iter().rev() {
+            if hit(link.x, link.y, link.w, link.h) {
+                if let Some(id) = id_of(link.node) {
+                    return Some(id);
+                }
+            }
+        }
+        self.layout
+            .js_boxes
+            .iter()
+            .rev()
+            .find(|b| hit(b.x, b.y, b.w, b.h))
+            .map(|b| b.id)
+    }
+
     /// Raw `src` values of every `<img>` in document order, without duplicates.
     pub fn image_sources(&self) -> Vec<String> {
         let mut out = Vec::new();
@@ -287,13 +319,29 @@ impl Page {
     /// status exposes these so the host checks can click a real link instead of
     /// guessing at glyph positions.
     pub fn link_boxes(&self) -> Vec<(String, i32, i32, i32, i32)> {
-        self.layout
-            .links
-            .iter()
-            .filter_map(|link| {
-                self.hit_test(link.x + (link.w / 2).max(0), link.y + (link.h / 2).max(0))
-                    .map(|href| (href, link.x, link.y, link.w, link.h))
-            })
+        let mut out: Vec<(String, i32, i32, i32, i32, NodeId)> = Vec::new();
+        for link in &self.layout.links {
+            let cx = link.x + (link.w / 2).max(0);
+            let cy = link.y + (link.h / 2).max(0);
+            let Some(href) = self.hit_test(cx, cy) else {
+                continue;
+            };
+            if let Some(entry) = out.iter_mut().find(|entry| entry.5 == link.node) {
+                let x = entry.1.min(link.x);
+                let y = entry.2.min(link.y);
+                let right = (entry.1 + entry.3).max(link.x + link.w);
+                let bottom = (entry.2 + entry.4).max(link.y + link.h);
+                entry.0 = href;
+                entry.1 = x;
+                entry.2 = y;
+                entry.3 = right - x;
+                entry.4 = bottom - y;
+            } else {
+                out.push((href, link.x, link.y, link.w, link.h, link.node));
+            }
+        }
+        out.into_iter()
+            .map(|(href, x, y, w, h, _)| (href, x, y, w, h))
             .collect()
     }
 

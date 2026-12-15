@@ -41,7 +41,7 @@ pub fn home() -> String {
         "wsmOS Aurora",
         r#"<div class="hero"><h1>wsmOS / Aurora</h1><p>A Rust-first, experimental x86_64 operating system with its own software renderer.</p></div>
 <h2>Welcome to the desktop</h2>
-<div class="card"><p>The kernel, framebuffer compositor, document parser, CSS cascade, layout engine, and pixel painter are written in Rust. No JavaScript is part of the operating system.</p>
+<div class="card"><p>The kernel, framebuffer compositor, document parser, CSS cascade, Taffy layout engine, and pixel painter are written in Rust. The WebAssembly build adds a bounded Boa script sandbox; the kernel does not link it.</p>
 <p class="ok">Boot state: online. Use F1-F6 to switch workspaces; press 3 for the live terminal, type a command, and press Enter.</p></div>
 <h2>Workspaces</h2>
 <table><tr><th>Key</th><th>Workspace</th><th>What it shows</th></tr>
@@ -152,65 +152,17 @@ pub fn app(title: &str, heading: &str, body: &str) -> String {
 pub fn browser_start() -> String {
     page(
         "Horizon Browser",
-        r#"<div class="hero"><h1>Horizon Browser</h1><p>A real page renderer: HTML, CSS, images, history, and a host fetch path. No JavaScript runs.</p></div>
+        r#"<div class="hero"><h1>Horizon Browser</h1><p>A real page renderer: HTML, CSS, Taffy layout, images, history, a host fetch path, and a sandboxed script engine in the WebAssembly build.</p></div>
 <h2>Local site</h2>
 <div class="card"><p><a href="site/index.html">Tideglass Studio</a> - three linked pages, one shared stylesheet, images, a table, and a hover state.</p>
 <p><a href="site/page-two.html">Field Notes</a> - the readings table and a bulleted log.</p>
 <p><a href="site/image-test.html">Image formats</a> - BMP, PNG, JPEG, and a CSS image fetch.</p></div>
 <h2>Network</h2>
 <div class="card"><p><a href="https://example.com/">example.com</a> - a public page fetched by the browser host.</p>
-<p class="dim">Cross-origin pages load only when the server allows CORS. A blocked page shows a reason, never a blank window.</p></div>
+<p class="dim">Cross-origin pages load only when the server allows CORS. A failed fetch keeps the last page; its reason is in Monitor.</p></div>
 <h2>Address bar</h2>
 <div class="card"><p>Type an http or https address, or a local path such as <code>site/index.html</code>. Enter loads it. Ctrl+L returns to the address bar.</p></div>"#,
     )
-}
-
-/// Honest page for a document that needs JavaScript, including YouTube. The
-/// two actions are real: retry the fetch, or hand the address to the host's
-/// real browser.
-pub fn browser_blocked(url: &str, reason: &str) -> String {
-    page(
-        "This page needs JavaScript",
-        &format!(
-            "<h1>This page needs JavaScript</h1>\
-             <div class=\"card\"><p><b>{}</b></p><p class=\"dim\">{}</p></div>\
-             <p><b>What you can do</b></p>\
-             <p><a href=\"file:action/browser/external\">Open in your browser</a> &nbsp; <a href=\"file:action/browser/retry\">Try again</a></p>\
-             <p class=\"dim\">Opening the page leaves wsmOS and uses this computer's real browser, where JavaScript and video playback work. wsmOS itself does not execute page scripts or play YouTube video.</p>",
-            html_escape(reason),
-            html_escape(url)
-        ),
-    )
-}
-
-/// Honest failure page for a fetch that the host could not complete.
-pub fn browser_error(url: &str, reason: &str) -> String {
-    page(
-        "This page could not be loaded",
-        &format!(
-            "<h1>This page could not be loaded</h1>\
-             <div class=\"card\"><p><b>This page could not be loaded: {}</b></p><p class=\"dim\">{}</p></div>\
-             <p><a href=\"file:action/browser/retry\">Retry</a> &nbsp; <a href=\"file:action/browser/start\">Browser start page</a></p>\
-             <p class=\"dim\">The page was not shown because the host did not return a usable document. Check the address, the network, or the server's CORS policy.</p>",
-            html_escape(reason),
-            html_escape(url)
-        ),
-    )
-}
-
-fn html_escape(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for c in input.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            other => out.push(other),
-        }
-    }
-    out
 }
 
 pub fn builtin(name: &str) -> Option<String> {

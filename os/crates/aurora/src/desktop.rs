@@ -376,6 +376,13 @@ impl DesktopRenderer {
         Self::browser_button(rect, 68)
     }
 
+    /// Hand the current address to the host's real browser. This is window
+    /// chrome, not a page notice: the document stays exactly as rendered.
+    pub fn browser_external_rect(rect: Rect) -> Rect {
+        let bar = Self::browser_bar_rect(rect);
+        Rect::new(bar.right() - 90, bar.y + 7, 30, 30)
+    }
+
     pub fn browser_go_rect(rect: Rect) -> Rect {
         let bar = Self::browser_bar_rect(rect);
         Rect::new(bar.right() - 54, bar.y + 7, 44, 30)
@@ -384,7 +391,7 @@ impl DesktopRenderer {
     pub fn browser_address_rect(rect: Rect) -> Rect {
         let bar = Self::browser_bar_rect(rect);
         let left = bar.x + 104;
-        let right = Self::browser_go_rect(rect).x - 8;
+        let right = Self::browser_external_rect(rect).x - 6;
         Rect::new(left, bar.y + 7, (right - left).max(40), 30)
     }
     pub const DOCK_BOTTOM: i32 = 16;
@@ -1257,6 +1264,30 @@ impl DesktopRenderer {
                 255,
             );
         }
+
+        let external = Self::browser_external_rect(rect);
+        fill_round(
+            target,
+            external.x,
+            external.y,
+            external.width,
+            external.height,
+            9,
+            0xeef0e8,
+            255,
+        );
+        for step in 0..9 {
+            target.blend_rect(
+                external.x + 10 + step,
+                external.y + 20 - step,
+                1,
+                1,
+                COLOR_INK,
+                200,
+            );
+        }
+        target.blend_rect(external.x + 12, external.y + 11, 6, 1, COLOR_INK, 200);
+        target.blend_rect(external.x + 18, external.y + 11, 1, 6, COLOR_INK, 200);
 
         let field = Self::browser_address_rect(rect);
         fill_round(

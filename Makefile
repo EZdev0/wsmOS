@@ -1,4 +1,4 @@
-.PHONY: all check fmt-check test clippy wasm preview preview-browser proxy proxy-test kernel tools image-tools qemu-tools image qemu qemu-test qemu-iso verify clean
+.PHONY: all check fmt-check test clippy wasm preview preview-browser engine-browser proxy proxy-test kernel tools image-tools qemu-tools image qemu qemu-test qemu-iso verify clean
 
 CARGO ?= cargo
 PYTHON ?= python3
@@ -14,13 +14,16 @@ fmt-check:
 # Host unit and integration tests for the no_std core crate.
 test:
 	$(CARGO) test --manifest-path os/Cargo.toml -p aurora
+	$(CARGO) test --manifest-path os/Cargo.toml -p aurora --features script
 
 # Keep clippy target-aware: the kernel and WASM crate only compile for their
 # respective freestanding targets, while the shared core is host-testable.
+# Run from os/ so Cargo reads os/.cargo/config.toml (target flags, custom
+# getrandom backend). A --manifest-path from the repo root skips that file.
 clippy:
-	$(CARGO) clippy --manifest-path os/Cargo.toml -p aurora --all-targets -- -D warnings
-	$(CARGO) clippy --manifest-path os/Cargo.toml -p aurora-wasm --target wasm32-unknown-unknown -- -D warnings
-	$(CARGO) clippy --manifest-path os/Cargo.toml -p aurora-kernel --target x86_64-unknown-none -- -D warnings
+	cd os && $(CARGO) clippy -p aurora --all-targets -- -D warnings
+	cd os && $(CARGO) clippy -p aurora-wasm --target wasm32-unknown-unknown -- -D warnings
+	cd os && $(CARGO) clippy -p aurora-kernel --target x86_64-unknown-none -- -D warnings
 
 wasm:
 	./os/scripts/build-wasm.sh
@@ -41,6 +44,11 @@ preview: wasm
 preview-browser: preview proxy
 	$(PYTHON) os/tests/preview_browser.py
 	$(PYTHON) os/tests/proxy_browser.py
+	$(PYTHON) os/tests/engine_browser.py
+
+# The layout and script gate alone, with the fixtures and the real page.
+engine-browser: preview proxy
+	$(PYTHON) os/tests/engine_browser.py
 
 # Rust fetch proxy for pages that do not send CORS headers. It is a local
 # development server, not an internet-facing service.

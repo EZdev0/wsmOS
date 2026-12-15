@@ -219,12 +219,16 @@ def check_language_scope(errors: list[str]) -> int:
 
 
 def check_preview_host(errors: list[str]) -> None:
-    """The only inline script allowed in the repository is the preview host.
+    """The preview host is the only JS source; fixture pages are test data.
 
-    It is UI glue over the C ABI, not a second implementation. Keep it in one
-    file. It may fetch the local page, stylesheet, image, and the optional
+    host.js is UI glue over the C ABI, not a second implementation. Keep it in
+    one file. It may fetch the local page, stylesheet, image, and the optional
     fetch proxy; it must not load a remote script or stylesheet into the shell.
+
+    The HTML fixtures under docs/preview/fixtures/ carry inline page scripts.
+    They are inputs for the engine gate, not host code, so they stay allowed.
     """
+    fixtures = ROOT / "docs/preview/fixtures"
     preview = ROOT / "docs/preview/index.html"
     host = ROOT / PREVIEW_HOST
     if not preview.is_file():
@@ -261,7 +265,10 @@ def check_preview_host(errors: list[str]) -> None:
     others = [
         path
         for path in files_under(ROOT)
-        if path.suffix.lower() == ".html" and path != preview and "<script" in path.read_text(encoding="utf-8", errors="ignore")
+        if path.suffix.lower() == ".html"
+        and path != preview
+        and fixtures not in path.parents
+        and "<script" in path.read_text(encoding="utf-8", errors="ignore")
     ]
     for path in others:
         errors.append(f"inline script outside the preview host: {path.relative_to(ROOT)}")

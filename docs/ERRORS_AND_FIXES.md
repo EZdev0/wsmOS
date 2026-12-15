@@ -18,7 +18,9 @@ its `getrandom_backend="custom"` flag.
 kernel target flags come from the same file, so both targets get the full
 configuration.
 
-**Verification.** Recorded with the CI run and in `docs/CI.md` after the push.
+**Verification.** CI run [49660210053](https://github.com/EZdev0/wsmOS/actions/runs/49660210053)
+passed the Clippy step on all three targets (host, WASM, kernel) and the full
+browser and QEMU jobs. The run is recorded in `docs/CI.md`.
 
 ## 2026-12-14 - WASM memory growth became a 35-70 ms frame
 

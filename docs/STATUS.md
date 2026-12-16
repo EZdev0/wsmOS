@@ -35,8 +35,26 @@ make qemu-iso        # GRUB ISO boot
 
 ## What this milestone adds
 
+- Online pages on GitHub Pages without a local proxy:
+  - Every non-local HTTP(S) request, page and subresource, uses one chain:
+    configured local proxy first, else direct `fetch`, `proxy.cors.dev`,
+    `cors.page`, and AllOrigins (JSON `contents`).
+  - 10 s direct and 20 s relay timeouts, 30 s total budget, 6 MiB body cap,
+    abort on failure, GET only, no cookies or credentials. Gzip is decoded once
+    by `fetch`.
+  - Relay 4xx/5xx is a failed transport, never the page. Each attempt logs its
+    transport, status, and timing in Monitor. No relay text appears in the OS.
+  - A failed navigation shows an honest error page with the reason
+    (`Address invalid`, `Network error`, `All relays failed`, `HTTP error`,
+    `Timeout`, `Too large`), **Retry**, and **Open in your browser**.
+  - The address field selects all on click/focus, supports Ctrl+A, Backspace,
+    Delete, Home, End, arrows, and Escape; empty or invalid Enter keeps focus
+    with the text selected.
+  - **Online relays** in Settings, `?relays=off`, or `wsmo.relays.v1` disable
+    public relays. See [NETWORK.md](NETWORK.md) for the privacy cost.
 - Real pages through the optional Rust fetch proxy:
-  - `/fetch` for documents, `/asset` for stylesheets and images.
+  - A configured local proxy stays the first transport; `/fetch` for
+    documents, `/asset` for stylesheets and images.
   - Scripts, cookies, event attributes, and `javascript:` URLs are removed.
   - Relative links, images, stylesheets, and CSS `url()` values are rewritten.
   - `Access-Control-Allow-Origin: *` removes the CORS limit for the preview.
@@ -56,8 +74,8 @@ make qemu-iso        # GRUB ISO boot
     mutation relayouts.
   - A runaway loop stops at 500,000 iterations and is logged in Monitor; the
     desktop stays responsive.
-  - No notice page remains. A failed load keeps the last good document and
-    logs the reason. YouTube is fetched and rendered; playback stays out.
+  - No notice page remains. A failed load shows the error page and logs the
+    reason. YouTube is fetched and rendered; playback stays out.
   - The toolbar hands the current address to the host browser.
 - A larger Chromium gate:
   - Every app opens, uses its main action, resizes, moves, and closes.
@@ -77,18 +95,19 @@ make qemu-iso        # GRUB ISO boot
 
 | Layer | Status |
 | --- | --- |
-| Host unit and integration tests | 171 + 20 with the script feature and 163 + 20 without it under `make test` |
+| Host unit and integration tests | 175 + 20 with the script feature and 167 + 20 without it under `make test` |
 | Wasmtime ABI checks | 61 passed under `make wasm` |
-| Chromium app and hostile suite | 148 checks passed |
+| Chromium app and hostile suite | 154 checks passed |
+| Chromium transport chain and live-page suite | 58 checks passed (42 stubbed + 16 live) |
 | Chromium proxy and real-page suite | 15 checks passed |
 | Chromium engine fixture gate | 36 checks passed (`os/tests/engine_browser.py`) |
 | QEMU kernel checks | 67 passed with `--app-screenshots` |
 | Rust fetch proxy tests | 13 unit + 10 integration passed |
 | Repository and documentation checks | Green |
 
-The slowest frame in the final app run was 25.0 ms; the 33 ms guard passed with
+The slowest frame in the final app run was 19.2 ms; the 33 ms guard passed with
 no slow frame. Peak WASM memory was 44,367,872 bytes and peak JS heap was
-11,200,000 bytes. The numbers come from the host stats in the same run, not
+11,900,000 bytes. The numbers come from the host stats in the same run, not
 from an estimate. The module reserves 40 MiB at start so a page load does not
 pay a memory-growth stall. The run warms one app once and does not count
 Playwright screenshots (which start a second renderer) in the frame window.
@@ -106,7 +125,9 @@ Playwright screenshots (which start a second renderer) in the frame window.
   supported path. Its page content now renders normally.
 - The fetch proxy is a local development tool. No login state, no anonymity,
   no internet exposure, and a documented DNS-rebinding risk.
-- Cross-origin direct fetches still need CORS when the proxy is not used.
+- Public relays can see every URL you load and may log it. A configured local
+  proxy stays first; `?relays=off` or the Settings toggle disables relays.
+  AllOrigins is slow or flaky and is the last fallback.
 - The kernel has no NIC, no TLS, no mouse driver, and no persistent disk.
 - The font atlas has one weight and ASCII 32-126 coverage. Accented letters
   outside that range get a blank half-width advance; parsed bold text may not
@@ -120,9 +141,9 @@ GitHub Pages serves the site from `main` + `/docs`. The live pages are
 <https://ezdev0.github.io/wsmOS/> and
 <https://ezdev0.github.io/wsmOS/preview/>. The site entry is
 `docs/index.html`; the preview entry is `docs/preview/index.html`. Pages cannot
-run a local proxy. The deployed preview therefore loads pages that send CORS
-headers, the built-in pages, and the offline site; a visitor who wants any page
-runs the proxy locally.
+run a local proxy, so the deployed preview uses the public relay chain for
+online pages. A visitor who wants a local proxy can still pass `?proxy=`, or
+switch relays off in Settings.
 
 ## Next milestone
 

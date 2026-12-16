@@ -16,14 +16,20 @@ The toolbar has these controls:
 - Back and Forward buttons. They move through the session history.
 - A Reload button. It loads the current address again.
 - An address field. It shows the current URL, or the text you type.
-- A **Go** button. It loads the text in the address field.
+  Clicking or focusing it selects all text, so typing replaces the URL.
+  `Ctrl+A` selects all, `Backspace` and `Delete` edit at the caret, `Home` and
+  `End` move inside the field, and `Escape` restores the last URL.
+- A **Go** button. It loads the text in the address field. An empty or invalid
+  address shows a clear reason in the browser and selects the field text; it
+  never leaves a blank page.
 - An **open in real browser** button. It hands the current address to the
   host's real browser through `host_open_external`. This is window chrome, not
   page content, so the document stays exactly as rendered.
 - A loading bar. It fills while the document and its resources load.
-- A failed load keeps the last good document. The field border turns red, and
-  the reason is written to the Monitor app's browser log. No error page
-  replaces the document.
+- An error page for a failed load. It shows a clear reason, a **Retry**
+  control, and an **Open in your browser** action. The reason is also written
+  to the Monitor app's browser log. A failed load never leaves a blank white
+  page or only a red outline.
 
 The start page is `aurora://start`. It links to the local site. Enter a full
 `http://` or `https://` URL to load a network page. A bare host such as
@@ -34,11 +40,14 @@ Keyboard:
 
 | Key | Action |
 | --- | --- |
-| `Ctrl+L` | Focus the address field and copy the current URL into it |
+| `Ctrl+L` | Focus the address field and select all its text |
+| `Ctrl+A` | Select all text in the focused address field |
 | `Ctrl+R` | Reload the current address |
 | `Enter` | Load the address while the field has focus |
-| `Escape` | Leave the field and restore the current URL |
-| Arrows, `Page Up`, `Page Down`, `Home`, `End` | Scroll the page |
+| `Escape` | Leave the field and restore the last URL |
+| Arrows, `Home`, `End` | Move the caret in the focused address field |
+| `Backspace`, `Delete` | Edit the focused address field at the caret or selection |
+| Arrows, `Page Up`, `Page Down`, `Home`, `End` | Scroll the page when the field is not focused |
 | Mouse wheel | Scroll the page |
 
 Back, Forward, and Reload keep the existing history. A new address adds one
@@ -130,11 +139,34 @@ The kernel does not link Boa. Its Browser keeps the built-in pages.
 - CSS `@import`.
 - Network access in the kernel.
 
-## Real pages and the fetch proxy
+## Real pages and the transport chain
 
 A plain browser `fetch` is subject to CORS. Many sites do not send
 `Access-Control-Allow-Origin`, so the direct path cannot read their HTML. The
-preview therefore supports a local proxy.
+host therefore runs every non-local HTTP(S) request, page and subresource
+alike, through an ordered chain:
+
+1. A configured local proxy, when `?proxy=` or the stored setting is set.
+2. Direct `fetch`.
+3. `https://proxy.cors.dev/<URL>`.
+4. `https://cors.page/<URL>`.
+5. `https://api.allorigins.win/get?url=<encoded>` (JSON `contents` field).
+
+Direct has a 10 s timeout; each relay and a local proxy get 20 s. A navigation
+has a 30 s total budget and a 6 MiB body limit. A failed or slow transport
+never blocks the next one, and a relay 4xx/5xx counts as a failed transport.
+Requests are GET only, with no cookies, credentials, or `Authorization` header.
+`fetch` decodes gzip once; the host never decodes it again. Each attempt is
+logged in Monitor with transport name, status, and timing. Nothing about relays
+appears in the page content or OS chrome.
+
+The public relays and the local proxy can see the URLs you load. A relay serves
+untrusted HTML and never runs its own scripts. Add `?relays=off`, set
+`wsmo.relays.v1` to `off`, or switch **Online relays** off in Settings to use
+direct fetch only. Read [NETWORK.md](NETWORK.md) for the full contract and
+privacy costs.
+
+An explicit local proxy stays first. To run it:
 
 ```sh
 make proxy
@@ -142,19 +174,11 @@ make proxy
 # open http://localhost:3000/preview/?proxy=http://127.0.0.1:8788
 ```
 
-The proxy:
-
-- Fetches only public HTTP(S) URLs on ports 80 and 443 by default.
-- Removes `<script>`, `on*` attributes, `javascript:` URLs, meta refresh, and
-  cookies.
-- Rewrites links, forms, `<img>`, stylesheet links, and CSS `url()` values so
-  they return through the proxy.
-- Adds `Access-Control-Allow-Origin: *`.
-- Caps a response at 3 MiB and the whole request at 10 seconds by default.
-
-The page itself must be opened with the `?proxy=` query. Without the query the
-preview uses direct `fetch`, and the offline site still works. Relative local
-files stay direct even when the proxy is set.
+It fetches only public HTTP(S) URLs on ports 80 and 443 by default, removes
+`<script>`, `on*` attributes, `javascript:` URLs, meta refresh, and cookies,
+rewrites links, forms, `<img>`, stylesheets, and CSS `url()` values through the
+proxy, adds `Access-Control-Allow-Origin: *`, and caps a response at 3 MiB and
+10 seconds. Relative local files stay direct even when the proxy is set.
 
 Read [the proxy README](../tools/proxy/README.md) for flags and endpoints and
 [SECURITY.md](../tools/proxy/SECURITY.md) for the threat boundary. The proxy is
@@ -249,40 +273,51 @@ and no remote URL.
 
 ## Errors and the Monitor log
 
-There is no error page and no blocked page inside the OS. A failed document:
+There is no notice page about the engine or relays inside the OS. A failed
+document shows an error page in the page area:
 
-- keeps the last good document in the window, or an empty document area on the
-  first load;
-- keeps that document's own URL as the base for its links, while the address
-  field shows the failed address;
-- turns the address border red;
-- writes one line to the Monitor app's **Browser log**, for example
-  `fetch https://example.com/: HTTP 502 Bad Gateway`.
+- A clear reason line: `Address invalid`, `Network error`, `All relays failed`,
+  `HTTP error`, `Timeout`, or `Too large`.
+- A **Retry** control that repeats the failed address.
+- An **Open in your browser** action that hands the address to the host.
+- One Monitor **Browser log** line per transport attempt with status and time,
+  for example `fetch https://example.com/: via proxy.cors.dev, HTTP 200,
+  120 ms`.
 
-The same log receives script errors (`js script 1: ...`), a stopped runaway
-loop (`stopped by the loop budget`), failed resources, and external opens. The
-status JSON exposes it as `browserLog` for the tests.
+An empty or invalid address keeps focus in the field with all text selected and
+shows `Address invalid`; it never replaces the page with a blank document.
 
-Common reasons:
+Inline page scripts can still fail or stop; those log lines are `js script 1:
+...` and `stopped by the loop budget`. Failed resources and external opens also
+log there. The status JSON exposes the log as `browserLog` for the tests.
+
+Common failure reasons:
 
 | Reason | Cause |
 | --- | --- |
-| `Failed to fetch` | Offline, DNS failure, TLS failure, blocked request, or a CORS rejection |
-| `HTTP 403` | The server refused the request, or the preview session is not authorised |
-| `HTTP 404` | The path does not exist on the server |
-| `Only http and https addresses can be fetched` | A non-network scheme reached the host bridge |
+| `Address invalid` | Empty field, malformed address, or an unknown `aurora://` page |
+| `Network error` | Direct fetch and every transport failed without a timeout, or relays are off |
+| `All relays failed` | Every relay failed, including HTTP errors, when all transports fail |
+| `HTTP error` | The winning transport returned an HTTP 4xx/5xx |
+| `Timeout` | The navigation hit its total budget or every attempt timed out |
+| `Too large` | The response exceeded the 6 MiB body limit |
 | `stopped by the loop budget` | A page script exceeded 500,000 loop iterations |
 
 ## Tests
 
 `python3 os/tests/wasm_smoke.py` calls the real module under Wasmtime. It covers
-61 checks, including the browser fetch state, a failed document that keeps the
-last page, the script list, a click, a timer, the runaway budget, the external
+61 checks, including the browser fetch state, the error page for a failed
+document, the script list, a click, a timer, the runaway budget, the external
 open button, image decoding, and the desktop session.
 
-`make preview-browser` builds the proxy and runs three Chromium suites:
+`make preview-browser` builds the proxy and runs four Chromium suites:
 
-- `os/tests/preview_browser.py` runs 148 app, keyboard, and hostile-input
+- `os/tests/transport_browser.py` runs 58 checks: 42 stub checks for chain
+  order, timeout, budget, size, gzip, all-fail, error page, Settings, and the
+  local proxy first; then 16 live-network checks on example.com, Hacker News,
+  Debian, and the Wikipedia Rust article for title, text, styling, Monitor
+transport, and Enter-to-paint timing.
+- `os/tests/preview_browser.py` runs 152 app, keyboard, and hostile-input
   checks. It opens every app, uses the main action, resizes, moves, and closes
   the window, and covers focus loss, empty and 4 KB fields, control characters,
   invalid UTF-8, a 2 KB URL, a 20-step chain, a 200-row table, a 5000 px image,

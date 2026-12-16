@@ -16,6 +16,7 @@ use crate::theme::{Theme, Wallpaper};
 use crate::ui_text::{self, body, doc_small, head, small, title};
 use alloc::format;
 use alloc::string::{String, ToString};
+use alloc::vec::Vec;
 
 const COLOR_INK: u32 = 0x232a24;
 const COLOR_INK_SOFT: u32 = 0x5e685e;
@@ -308,6 +309,10 @@ pub struct BrowserChrome<'a> {
     pub loading: bool,
     pub progress: u8,
     pub caret: bool,
+    /// Selected character range and caret position in the address field.
+    pub selection_start: usize,
+    pub selection_end: usize,
+    pub caret_pos: usize,
 }
 
 pub struct Session<'a> {
@@ -1324,6 +1329,18 @@ impl DesktopRenderer {
             chrome.url
         };
         let clipped = clip_face(doc_small(), text, field.width - 16);
+        if chrome.focus && chrome.selection_end > chrome.selection_start && !placeholder {
+            let chars: Vec<char> = clipped.chars().collect();
+            let start = chrome.selection_start.min(chars.len());
+            let end = chrome.selection_end.min(chars.len());
+            if end > start {
+                let prefix: String = chars[..start].iter().collect();
+                let middle: String = chars[start..end].iter().collect();
+                let x = field.x + 8 + ui_text::width(doc_small(), &prefix);
+                let width = ui_text::width(doc_small(), &middle).max(1);
+                target.fill_rect(x, field.y + 7, width.min(field.width - 16), 16, 0xbfe0f4);
+            }
+        }
         ui_text::draw(
             target,
             doc_small(),
@@ -1334,7 +1351,9 @@ impl DesktopRenderer {
             255,
         );
         if chrome.caret && chrome.focus {
-            let caret_x = field.x + 8 + ui_text::width(doc_small(), &clipped);
+            let chars: Vec<char> = clipped.chars().collect();
+            let upto: String = chars[..chrome.caret_pos.min(chars.len())].iter().collect();
+            let caret_x = field.x + 8 + ui_text::width(doc_small(), &upto);
             target.fill_rect(caret_x, field.y + 8, 1, 14, accent);
         }
 

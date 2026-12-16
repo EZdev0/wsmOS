@@ -159,7 +159,7 @@ pub fn browser_start() -> String {
 <p><a href="site/image-test.html">Image formats</a> - BMP, PNG, JPEG, and a CSS image fetch.</p></div>
 <h2>Network</h2>
 <div class="card"><p><a href="https://example.com/">example.com</a> - a public page fetched by the browser host.</p>
-<p class="dim">Cross-origin pages load only when the server allows CORS. A failed fetch keeps the last page; its reason is in Monitor.</p></div>
+<p class="dim">Links, Back, and Forward work as usual. Every load goes through the host's fetch path; details are in Monitor.</p></div>
 <h2>Address bar</h2>
 <div class="card"><p>Type an http or https address, or a local path such as <code>site/index.html</code>. Enter loads it. Ctrl+L returns to the address bar.</p></div>"#,
     )

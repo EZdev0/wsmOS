@@ -203,12 +203,16 @@ pub struct DesktopSession {
     browser_document_url: String,
     browser_input: String,
     browser_focus: bool,
+    /// Address-field selection as character indices: (anchor, caret).
+    browser_selection: (usize, usize),
     browser_phase: BrowserPhase,
     browser_loading_start: u32,
     browser_reason: Option<String>,
     browser_html: Option<String>,
     /// Browser and script log lines. The Monitor app shows them.
     browser_log: Vec<String>,
+    /// Public relay fallback switch (Settings app).
+    relays_enabled: bool,
     #[cfg(feature = "script")]
     next_script_tick: u32,
     /// Live scripts of the current document (WebAssembly target only).
@@ -292,11 +296,13 @@ impl DesktopSession {
             browser_document_url: String::from("aurora://start"),
             browser_input: String::from("aurora://start"),
             browser_focus: false,
+            browser_selection: (0, 0),
             browser_phase: BrowserPhase::Idle,
             browser_loading_start: 0,
             browser_reason: None,
             browser_html: None,
             browser_log: Vec::new(),
+            relays_enabled: true,
             #[cfg(feature = "script")]
             next_script_tick: 0,
             #[cfg(feature = "script")]
@@ -821,6 +827,7 @@ impl DesktopSession {
         if app == DesktopApp::Browser {
             self.browser_focus = false;
             self.browser_input = self.browser_url.clone();
+            self.browser_selection = (0, 0);
         }
         self.scroll = 0;
         self.dirty = true;
@@ -835,6 +842,10 @@ impl DesktopSession {
 
     pub fn browser_error_reason(&self) -> Option<&str> {
         self.browser_reason.as_deref()
+    }
+
+    pub fn relays_enabled(&self) -> bool {
+        self.relays_enabled
     }
 
     fn browser_loading(&self) -> bool {
@@ -869,7 +880,88 @@ impl DesktopSession {
         self.browser_pos + 1 < self.browser_history.len()
     }
 
+    fn browser_select_all(&mut self) {
+        let end = self.browser_input.chars().count();
+        self.browser_selection = (0, end);
+    }
+
+    fn browser_selection_range(&self) -> (usize, usize) {
+        let len = self.browser_input.chars().count();
+        let a = self.browser_selection.0.min(len);
+        let b = self.browser_selection.1.min(len);
+        if a <= b {
+            (a, b)
+        } else {
+            (b, a)
+        }
+    }
+
+    fn browser_caret_pos(&self) -> usize {
+        self.browser_selection
+            .1
+            .min(self.browser_input.chars().count())
+    }
+
+    /// Replace the selected text with `text` and place the caret after it.
+    fn browser_insert(&mut self, text: &str) {
+        let chars: Vec<char> = self.browser_input.chars().collect();
+        let (start, end) = self.browser_selection_range();
+        let mut out: Vec<char> = Vec::with_capacity(chars.len() + 8);
+        out.extend_from_slice(&chars[..start]);
+        let mut caret = start;
+        for c in text.chars() {
+            if !c.is_control() && out.len() < 2048 {
+                out.push(c);
+                caret += 1;
+            }
+        }
+        out.extend_from_slice(&chars[end..]);
+        out.truncate(2048);
+        caret = caret.min(out.len());
+        self.browser_input = out.into_iter().collect();
+        self.browser_selection = (caret, caret);
+        self.dirty = true;
+    }
+
+    fn browser_delete_selection(&mut self) -> bool {
+        let (start, end) = self.browser_selection_range();
+        if start == end {
+            return false;
+        }
+        let chars: Vec<char> = self.browser_input.chars().collect();
+        let mut out: Vec<char> = Vec::with_capacity(chars.len());
+        out.extend_from_slice(&chars[..start]);
+        out.extend_from_slice(&chars[end..]);
+        self.browser_input = out.into_iter().collect();
+        self.browser_selection = (start, start);
+        self.dirty = true;
+        true
+    }
+
+    fn browser_error_page(&self, reason: &str) -> String {
+        let address = escape_html(&self.browser_url);
+        let mut body = format!(
+            "<h1>Page did not load</h1><p class=\"dim\">{}</p><p>{}</p>",
+            address,
+            escape_html(reason)
+        );
+        body.push_str("<p><a href=\"file:action/browser/retry\">Retry</a></p>");
+        if self.browser_url.starts_with("http://") || self.browser_url.starts_with("https://") {
+            body.push_str(
+                "<p><a href=\"file:action/browser/external\">Open in your browser</a></p>",
+            );
+        }
+        page("Page did not load", &body)
+    }
+
     pub fn browser_document(&self) -> (String, String) {
+        if self.browser_phase == BrowserPhase::Error {
+            let reason = self
+                .browser_reason
+                .as_deref()
+                .unwrap_or("The page did not load.");
+            return (self.browser_url.clone(), self.browser_error_page(reason));
+        }
         match &self.browser_html {
             Some(html) => (self.browser_document_url.clone(), html.clone()),
             None => {
@@ -886,6 +978,12 @@ impl DesktopSession {
                         crate::pages::browser_start(),
                     );
                 }
+                if self.browser_phase == BrowserPhase::Loading {
+                    return (
+                        self.browser_document_url.clone(),
+                        page("Loading", "<h1>Loading...</h1>"),
+                    );
+                }
                 (
                     self.browser_document_url.clone(),
                     String::from("<html><body></body></html>"),
@@ -898,6 +996,8 @@ impl DesktopSession {
         self.browser_url = String::from("aurora://start");
         self.browser_document_url = self.browser_url.clone();
         self.browser_input = self.browser_url.clone();
+        self.browser_focus = false;
+        self.browser_selection = (0, 0);
         self.browser_phase = BrowserPhase::Idle;
         self.browser_reason = None;
         self.browser_html = None;
@@ -915,15 +1015,33 @@ impl DesktopSession {
 
     /// Load an address or a link. Network fetches leave the core as requests
     /// for the host; the bare-metal kernel keeps its built-in pages.
+    fn browser_address_invalid(&mut self, address: &str, reason: &str) {
+        self.browser_input = address.to_string();
+        self.browser_url = address.to_string();
+        self.browser_focus = true;
+        self.browser_select_all();
+        self.browser_phase = BrowserPhase::Error;
+        self.browser_reason = Some(reason.to_string());
+        self.browser_resources.clear();
+        self.browser_html = None;
+        self.log_browser(format!("address: {reason}"));
+        self.browser_rev = self.browser_rev.wrapping_add(1);
+        self.dirty = true;
+    }
+
     pub fn browser_open(&mut self, raw: &str) {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
-            self.browser_set_start();
+            self.browser_address_invalid(
+                trimmed,
+                "Address invalid: enter http://, https://, or a local .html path.",
+            );
             return;
         }
         let address = normalize_address(trimmed);
         self.browser_input = address.clone();
         self.browser_focus = false;
+        self.browser_selection = (0, 0);
         self.browser_url = address.clone();
         self.browser_reason = None;
         self.browser_css.clear();
@@ -932,6 +1050,13 @@ impl DesktopSession {
         self.browser_resources.clear();
         self.scroll = 0;
         if address.starts_with("about:") || address.starts_with("aurora://") {
+            if address != "aurora://start" && crate::pages::builtin(&address).is_none() {
+                self.browser_address_invalid(
+                    &address,
+                    &format!("Address invalid: unknown built-in address {address}"),
+                );
+                return;
+            }
             self.browser_phase = BrowserPhase::Idle;
             self.browser_document_url = address.clone();
             self.browser_html = None;
@@ -940,13 +1065,10 @@ impl DesktopSession {
             return;
         }
         if !is_fetchable(&address) {
-            self.browser_phase = BrowserPhase::Error;
-            self.browser_reason = Some(String::from(
-                "Unsupported address. Use http://, https://, or a local .html path.",
-            ));
-            let reason = self.browser_reason.clone().unwrap_or_default();
-            self.log_browser(format!("address: {reason}"));
-            self.dirty = true;
+            self.browser_address_invalid(
+                &address,
+                &format!("Address invalid: cannot open {address}"),
+            );
             return;
         }
         self.browser_phase = BrowserPhase::Loading;
@@ -956,17 +1078,32 @@ impl DesktopSession {
             self.browser_history.push(address.clone());
             self.browser_pos = self.browser_history.len() - 1;
         }
+        self.browser_document_url = address.clone();
         self.browser_queue(ResourceKind::Document, address, String::new());
         self.browser_rev = self.browser_rev.wrapping_add(1);
         self.dirty = true;
     }
 
     fn browser_follow(&mut self, href: &str) {
-        if href.starts_with('#') {
+        if let Some(anchor) = href.strip_prefix('#') {
+            let slot = app_slot(DesktopApp::Browser);
+            if let Some(page) = self.pages[slot].as_ref() {
+                self.scroll = page.anchor_offset(anchor);
+            }
+            self.dirty = true;
             return;
         }
         let target = resolve_resource(&self.browser_document_url, href);
         self.browser_open(&target);
+    }
+
+    fn browser_open_external(&mut self, url: &str) {
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            return;
+        }
+        self.open_requests.push(url.to_string());
+        self.toast("Opening in your browser");
+        self.log_browser(format!("open external: {url}"));
     }
 
     fn browser_queue(&mut self, kind: ResourceKind, url: String, source: String) {
@@ -1023,8 +1160,13 @@ impl DesktopSession {
             if resource.kind == ResourceKind::Document {
                 self.browser_phase = BrowserPhase::Error;
                 self.browser_reason = Some(reason.clone());
+                self.browser_focus = false;
                 self.log_browser(format!("fetch {}: {reason}", resource.url));
                 self.browser_resources.clear();
+                #[cfg(feature = "script")]
+                {
+                    self.browser_engine = None;
+                }
                 self.browser_rev = self.browser_rev.wrapping_add(1);
             } else {
                 self.log_browser(format!("fetch {}: {reason}", resource.url));
@@ -1132,6 +1274,7 @@ impl DesktopSession {
         if ctrl && key_name.eq_ignore_ascii_case("l") {
             self.browser_focus = true;
             self.browser_input = self.browser_url.clone();
+            self.browser_select_all();
             self.dirty = true;
             return true;
         }
@@ -1140,6 +1283,13 @@ impl DesktopSession {
             return true;
         }
         if self.browser_focus {
+            if ctrl && key_name.eq_ignore_ascii_case("a") {
+                self.browser_select_all();
+                self.dirty = true;
+                return true;
+            }
+            let len = self.browser_input.chars().count();
+            let (sel_start, sel_end) = self.browser_selection_range();
             match key_name {
                 "Enter" => {
                     let input = self.browser_input.clone();
@@ -1148,17 +1298,61 @@ impl DesktopSession {
                 "Escape" => {
                     self.browser_focus = false;
                     self.browser_input = self.browser_url.clone();
+                    self.browser_selection = (0, 0);
                     self.dirty = true;
                 }
                 "Backspace" => {
-                    self.browser_input.pop();
+                    if !self.browser_delete_selection() && sel_start > 0 {
+                        let chars: Vec<char> = self.browser_input.chars().collect();
+                        let mut out: Vec<char> = Vec::with_capacity(chars.len());
+                        out.extend_from_slice(&chars[..sel_start - 1]);
+                        out.extend_from_slice(&chars[sel_end..]);
+                        self.browser_input = out.into_iter().collect();
+                        self.browser_selection = (sel_start - 1, sel_start - 1);
+                        self.dirty = true;
+                    }
+                }
+                "Delete" => {
+                    if !self.browser_delete_selection() && sel_end < len {
+                        let chars: Vec<char> = self.browser_input.chars().collect();
+                        let mut out: Vec<char> = Vec::with_capacity(chars.len());
+                        out.extend_from_slice(&chars[..sel_start]);
+                        out.extend_from_slice(&chars[sel_end + 1..]);
+                        self.browser_input = out.into_iter().collect();
+                        self.browser_selection = (sel_start, sel_start);
+                        self.dirty = true;
+                    }
+                }
+                "ArrowLeft" => {
+                    let pos = if sel_start != sel_end {
+                        sel_start
+                    } else {
+                        sel_start.saturating_sub(1)
+                    };
+                    self.browser_selection = (pos, pos);
+                    self.dirty = true;
+                }
+                "ArrowRight" => {
+                    let pos = if sel_start != sel_end {
+                        sel_end
+                    } else {
+                        (sel_start + 1).min(len)
+                    };
+                    self.browser_selection = (pos, pos);
+                    self.dirty = true;
+                }
+                "Home" => {
+                    self.browser_selection = (0, 0);
+                    self.dirty = true;
+                }
+                "End" => {
+                    self.browser_selection = (len, len);
                     self.dirty = true;
                 }
                 _ => {
                     if let Some(c) = ch {
-                        if !c.is_control() && self.browser_input.chars().count() < 2048 {
-                            self.browser_input.push(c);
-                            self.dirty = true;
+                        if !c.is_control() {
+                            self.browser_insert(&c.to_string());
                         }
                     }
                 }
@@ -1296,6 +1490,7 @@ impl DesktopSession {
                     } else if DesktopRenderer::browser_address_rect(rect).contains(x, y) {
                         self.browser_focus = true;
                         self.browser_input = self.browser_url.clone();
+                        self.browser_select_all();
                         self.dirty = true;
                     } else if DesktopRenderer::browser_go_rect(rect).contains(x, y) {
                         let input = self.browser_input.clone();
@@ -1510,12 +1705,17 @@ impl DesktopSession {
                 }
             }
         }
-        let href = self.pages[app_slot(app)]
-            .as_ref()
-            .and_then(|page| page.hit_test(local_x, local_y));
+        let page = self.pages[app_slot(app)].as_ref();
+        let href = page.and_then(|page| page.hit_test(local_x, local_y));
         let Some(href) = href else {
             return;
         };
+        if app == DesktopApp::Browser
+            && page.is_some_and(|page| page.is_target_blank(local_x, local_y))
+        {
+            self.browser_open_external(&href);
+            return;
+        }
         self.handle_href(&href, app);
     }
 
@@ -1600,6 +1800,15 @@ impl DesktopSession {
             self.dirty = true;
             return;
         }
+        if action == "relays" {
+            self.relays_enabled = !self.relays_enabled;
+            self.log_browser(format!(
+                "relays: {}",
+                if self.relays_enabled { "on" } else { "off" }
+            ));
+            self.dirty = true;
+            return;
+        }
         if let Some(key) = action.strip_prefix("calc/") {
             if let Some(c) = key.chars().next() {
                 self.calc.press(c);
@@ -1618,14 +1827,9 @@ impl DesktopSession {
         match action {
             "browser/retry" => self.browser_reload(),
             "browser/start" => self.browser_set_start(),
-            "browser/external"
-                if self.browser_url.starts_with("http://")
-                    || self.browser_url.starts_with("https://") =>
-            {
+            "browser/external" => {
                 let url = self.browser_url.clone();
-                self.open_requests.push(url.clone());
-                self.toast("Opening in your browser");
-                self.log_browser(format!("open external: {url}"));
+                self.browser_open_external(&url);
             }
             _ => {}
         }
@@ -1694,6 +1898,9 @@ impl DesktopSession {
             return self.launcher_key(key_name, ch, ctrl);
         }
         if key_name == "Escape" {
+            if self.wm.focused_app() == Some(DesktopApp::Browser) && self.browser_focus {
+                return self.browser_key(key_name, ch, ctrl);
+            }
             if self.wm.focused_id().is_some() {
                 self.wm.blur();
                 self.dirty = true;
@@ -1974,6 +2181,21 @@ impl DesktopSession {
                 loading: self.browser_loading(),
                 progress: self.browser_progress(),
                 caret: self.browser_caret(),
+                selection_start: if self.browser_focus {
+                    self.browser_selection_range().0
+                } else {
+                    0
+                },
+                selection_end: if self.browser_focus {
+                    self.browser_selection_range().1
+                } else {
+                    0
+                },
+                caret_pos: if self.browser_focus {
+                    self.browser_caret_pos()
+                } else {
+                    0
+                },
             })
         } else {
             None
@@ -2176,6 +2398,10 @@ impl DesktopSession {
             "<h2>Motion: {}</h2><p><a href=\"file:action/motion\">toggle wallpaper motion</a></p>",
             if self.os.theme.motion { "on" } else { "paused" }
         ));
+        body.push_str(&format!(
+            "<h2>Online relays: {}</h2><p><a href=\"file:action/relays\">toggle public relay fallback</a></p>",
+            if self.relays_enabled { "on" } else { "off" }
+        ));
         body.push_str("<p class=\"dim\">Keys: 1-4 accent, W wallpaper, M motion.</p>");
         (String::from("aurora://settings"), page("Settings", &body))
     }
@@ -2375,12 +2601,16 @@ impl DesktopSession {
         ));
         push_json_string(&mut out, self.browser_reason.as_deref().unwrap_or(""));
         out.push_str(&format!(
-            ",\"loading\":{},\"pending\":{},\"back\":{},\"forward\":{},\"editing\":{},\"css\":{},\"images\":{},\"cssImages\":{}}},",
+            ",\"relays\":{},\"loading\":{},\"pending\":{},\"back\":{},\"forward\":{},\"editing\":{},\"caret\":{},\"selectionStart\":{},\"selectionEnd\":{},\"css\":{},\"images\":{},\"cssImages\":{}}},",
+            self.relays_enabled,
             self.browser_loading(),
             self.browser_resources.len(),
             self.browser_can_back(),
             self.browser_can_forward(),
             self.browser_focus,
+            self.browser_caret_pos(),
+            self.browser_selection_range().0,
+            self.browser_selection_range().1,
             self.browser_css.len(),
             self.browser_images.len(),
             self.browser_css_images.len()
@@ -2505,7 +2735,7 @@ fn fit_rect(rect: Rect, bounds: Rect) -> Rect {
 /// The user manual is the repository's real Markdown, compiled into the
 /// module. The Documents app renders it with a small Markdown reader, so the
 /// desktop and the repository cannot drift apart.
-const DOC_FILES: [(&str, &str, &str); 8] = [
+const DOC_FILES: [(&str, &str, &str); 9] = [
     (
         "Read me",
         "README.md",
@@ -2545,6 +2775,11 @@ const DOC_FILES: [(&str, &str, &str); 8] = [
         "Errors and fixes",
         "docs/ERRORS_AND_FIXES.md",
         include_str!("../../../../docs/ERRORS_AND_FIXES.md"),
+    ),
+    (
+        "Network",
+        "docs/NETWORK.md",
+        include_str!("../../../../docs/NETWORK.md"),
     ),
 ];
 
@@ -2917,7 +3152,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_document_keeps_the_last_page_and_logs_the_reason() {
+    fn a_failed_document_shows_the_error_page_and_logs_the_reason() {
         let mut session = session();
         session.browser_open("https://example.com/");
         let document = session.take_fetch_requests().remove(0);
@@ -2935,12 +3170,12 @@ mod tests {
         session.browser_fetch_result(missing.0, false, b"HTTP 502 Bad Gateway");
         assert_eq!(session.browser_phase, BrowserPhase::Error);
         let (url, html) = session.browser_document();
-        assert_eq!(
-            url, "https://example.com/",
-            "failed URL must not rebase the page"
-        );
-        assert!(html.contains("Good page"), "{html}");
-        assert!(!html.contains("Bad Gateway"));
+        assert_eq!(url, "https://example.com/missing");
+        assert!(html.contains("Page did not load"), "{html}");
+        assert!(html.contains("HTTP 502 Bad Gateway"), "{html}");
+        assert!(html.contains("file:action/browser/retry"), "{html}");
+        assert!(html.contains("file:action/browser/external"), "{html}");
+        assert!(!html.contains("Good page"), "{html}");
         assert!(session
             .browser_log()
             .iter()
@@ -2948,6 +3183,92 @@ mod tests {
         let (_, monitor) = session.app_page(DesktopApp::Monitor);
         assert!(monitor.contains("Browser log"));
         assert!(monitor.contains("502"));
+    }
+
+    #[test]
+    fn clicking_the_address_selects_all_and_typing_replaces_it() {
+        let mut session = session();
+        session.open(DesktopApp::Browser);
+        let window = session.wm.focused().expect("browser window");
+        let field = DesktopRenderer::browser_address_rect(window.rect);
+        session.pointer_down(field.x + 10, field.y + 10);
+        assert!(session.browser_focus);
+        assert_eq!(
+            session.browser_selection_range(),
+            (0, "aurora://start".len())
+        );
+        for c in "example.com".chars() {
+            session.key("", Some(c), false, false, false);
+        }
+        assert_eq!(session.browser_input, "example.com");
+        session.key("Enter", None, false, false, false);
+        assert_eq!(session.browser_url, "https://example.com");
+        assert_eq!(session.browser_phase, BrowserPhase::Loading);
+        assert!(!session.browser_focus);
+    }
+
+    #[test]
+    fn ctrl_a_selects_all_and_escape_restores_the_last_url() {
+        let mut session = session();
+        session.open(DesktopApp::Browser);
+        session.key("l", None, true, false, false);
+        assert!(session.browser_focus);
+        for c in "junk".chars() {
+            session.key("", Some(c), false, false, false);
+        }
+        assert_eq!(session.browser_input, "junk");
+        session.key("a", None, true, false, false);
+        assert_eq!(session.browser_selection_range(), (0, 4));
+        session.key("", Some('x'), false, false, false);
+        assert_eq!(session.browser_input, "x");
+        session.key("Escape", None, false, false, false);
+        assert!(!session.browser_focus);
+        assert_eq!(session.browser_input, "aurora://start");
+    }
+
+    #[test]
+    fn invalid_and_empty_addresses_show_an_error_and_keep_the_text_selected() {
+        let mut session = session();
+        session.open(DesktopApp::Browser);
+        session.key("l", None, true, false, false);
+        session.key("Backspace", None, false, false, false);
+        assert_eq!(session.browser_input, "");
+        session.key("Enter", None, false, false, false);
+        assert_eq!(session.browser_phase, BrowserPhase::Error);
+        assert!(session.browser_focus);
+        let (_, html) = session.browser_document();
+        assert!(html.contains("Address invalid"), "{html}");
+        assert!(html.contains("Page did not load"), "{html}");
+        for c in "aurora://startexample.com".chars() {
+            session.key("", Some(c), false, false, false);
+        }
+        session.key("Enter", None, false, false, false);
+        assert_eq!(session.browser_url, "aurora://startexample.com");
+        assert_eq!(session.browser_phase, BrowserPhase::Error);
+        assert!(session.browser_focus);
+        assert_eq!(
+            session.browser_selection_range(),
+            (0, "aurora://startexample.com".len())
+        );
+        let (_, html) = session.browser_document();
+        assert!(html.contains("Address invalid"), "{html}");
+        assert!(!html.contains("needs JavaScript"), "{html}");
+    }
+
+    #[test]
+    fn home_end_delete_and_caret_movement_edit_the_address() {
+        let mut session = session();
+        session.open(DesktopApp::Browser);
+        session.key("l", None, true, false, false);
+        session.key("Home", None, false, false, false);
+        session.key("Delete", None, false, false, false);
+        assert_eq!(session.browser_input, "urora://start");
+        session.key("End", None, false, false, false);
+        session.key("Backspace", None, false, false, false);
+        assert_eq!(session.browser_input, "urora://star");
+        session.key("ArrowLeft", None, false, false, false);
+        session.key("", Some('X'), false, false, false);
+        assert_eq!(session.browser_input, "urora://staXr");
     }
 
     #[cfg(feature = "script")]

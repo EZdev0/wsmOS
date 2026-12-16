@@ -14,8 +14,13 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const VFS_KEY = "wsmo.vfs.v1";
 const THEME_KEY = "wsmo.theme.v1";
-const ASSET_VERSION = "32";
+const ASSET_VERSION = "33";
 const PROXY_KEY = "wsmo.proxy.v1";
+const RELAYS_KEY = "wsmo.relays.v1";
+const DIRECT_TIMEOUT_MS = 10000;
+const RELAY_TIMEOUT_MS = 20000;
+const TOTAL_BUDGET_MS = 30000;
+const MAX_BYTES = 6 * 1024 * 1024;
 let api = null;
 let dirty = true;
 let lastDraw = 0;
@@ -126,6 +131,312 @@ function proxyEndpoint(absolute, kind) {
   if (!base) return "";
   const route = kind === "asset" ? "/asset?url=" : "/fetch?url=";
   return base + route + encodeURIComponent(absolute);
+}
+
+function queryLimit(name, fallback, low, high) {
+  let raw = null;
+  try {
+    raw = new URLSearchParams(window.location.search).get(name);
+  } catch (error) {
+    raw = null;
+  }
+  const value = Number(raw);
+  if (raw === null || raw === "" || !Number.isFinite(value)) return fallback;
+  return Math.min(high, Math.max(low, Math.floor(value)));
+}
+
+function relaysEnabled() {
+  let mode = null;
+  try {
+    mode = new URLSearchParams(window.location.search).get("relays");
+  } catch (error) {
+    mode = null;
+  }
+  if (mode === null) {
+    try {
+      mode = localStorage.getItem(RELAYS_KEY);
+    } catch (error) {
+      mode = null;
+    }
+  }
+  if (mode !== null && mode !== "") {
+    return !/^(off|0|false|no)$/i.test(String(mode).trim());
+  }
+  if (api && typeof api.desktop_relays === "function") {
+    return api.desktop_relays() !== 0;
+  }
+  return true;
+}
+
+function fetchPolicy() {
+  return {
+    directTimeout: queryLimit("directTimeout", DIRECT_TIMEOUT_MS, 10, 60000),
+    relayTimeout: queryLimit("relayTimeout", RELAY_TIMEOUT_MS, 10, 60000),
+    budget: queryLimit("budget", TOTAL_BUDGET_MS, 20, 120000),
+    maxBytes: queryLimit("maxBytes", MAX_BYTES, 1, MAX_BYTES),
+    relays: relaysEnabled()
+  };
+}
+
+const hostStats = { lastFetch: null };
+
+function hostLog(line) {
+  const text = String(line).replace(/\s+/g, " ").trim().slice(0, 400);
+  try {
+    if (api && typeof api.desktop_log === "function") {
+      callString(api.desktop_log, text);
+    }
+  } catch (error) {
+    /* Logging must never break a fetch. */
+  }
+}
+
+function transportList(absolute, kind, policy) {
+  const list = [];
+  const base = proxyBase();
+  if (base) {
+    list.push({
+      name: "local proxy",
+      url: proxyEndpoint(absolute, kind),
+      timeout: policy.relayTimeout,
+      relay: false
+    });
+  }
+  list.push({
+    name: "direct",
+    url: absolute,
+    timeout: policy.directTimeout,
+    direct: true,
+    relay: false
+  });
+  if (policy.relays) {
+    list.push({
+      name: "proxy.cors.dev",
+      url: "https://proxy.cors.dev/" + absolute,
+      timeout: policy.relayTimeout,
+      relay: true
+    });
+    list.push({
+      name: "cors.page",
+      url: "https://cors.page/" + absolute,
+      timeout: policy.relayTimeout,
+      relay: true
+    });
+    list.push({
+      name: "allorigins",
+      url: "https://api.allorigins.win/get?url=" + encodeURIComponent(absolute),
+      timeout: policy.relayTimeout,
+      json: true,
+      relay: true
+    });
+  }
+  return list;
+}
+
+function fetchFailure(kind, message, terminal) {
+  const error = new Error(message);
+  error.fetchKind = kind;
+  error.terminal = Boolean(terminal);
+  return error;
+}
+
+async function readBounded(response, maxBytes) {
+  const declared = Number(response.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    try {
+      if (response.body && response.body.cancel) response.body.cancel();
+    } catch (error) {
+      /* The stream may already be closed. */
+    }
+    throw fetchFailure("too-large", "Too large: body exceeds " + maxBytes + " bytes", false);
+  }
+  if (response.body && response.body.getReader) {
+    const reader = response.body.getReader();
+    const chunks = [];
+    let total = 0;
+    for (;;) {
+      const part = await reader.read();
+      if (part.done) break;
+      total += part.value.length;
+      if (total > maxBytes) {
+        try {
+          await reader.cancel();
+        } catch (error) {
+          /* Cancelling a finished stream is harmless. */
+        }
+        throw fetchFailure("too-large", "Too large: body exceeds " + maxBytes + " bytes", false);
+      }
+      chunks.push(part.value);
+    }
+    const bytes = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.length;
+    }
+    return bytes;
+  }
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (bytes.length > maxBytes) {
+    throw fetchFailure("too-large", "Too large: body exceeds " + maxBytes + " bytes", false);
+  }
+  return bytes;
+}
+
+async function fetchTransport(transport, timeoutMs, maxBytes) {
+  const controller = typeof AbortController === "function" ? new AbortController() : null;
+  let timedOut = false;
+  let timer = 0;
+  if (controller) {
+    timer = setTimeout(function () {
+      timedOut = true;
+      controller.abort();
+    }, Math.max(1, timeoutMs));
+  }
+  try {
+    // GET only. No cookies, no credentials, no Authorization header.
+    const response = await fetch(transport.url, {
+      method: "GET",
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+      redirect: "follow",
+      signal: controller ? controller.signal : undefined
+    });
+    if (!response.ok) {
+      throw fetchFailure(
+        "http",
+        "HTTP " + response.status + " " + (response.statusText || ""),
+        transport.direct
+      );
+    }
+    if (transport.json) {
+      // AllOrigins wraps the body in JSON: { contents, status: { http_code } }.
+      const raw = await readBounded(response, Math.min(maxBytes * 2 + 65536, MAX_BYTES * 2));
+      const text = decoder.decode(raw);
+      let payload;
+      try {
+        payload = JSON.parse(text);
+      } catch (error) {
+        throw fetchFailure("bad-response", "invalid relay JSON", false);
+      }
+      const code = payload && payload.status ? Number(payload.status.http_code) : 0;
+      if (code >= 400) {
+        throw fetchFailure("http", "HTTP " + code + " from origin", false);
+      }
+      if (!payload || typeof payload.contents !== "string") {
+        throw fetchFailure("bad-response", "relay returned no contents", false);
+      }
+      const bytes = encoder.encode(payload.contents);
+      if (bytes.length > maxBytes) {
+        throw fetchFailure("too-large", "Too large: body exceeds " + maxBytes + " bytes", false);
+      }
+      return { bytes: bytes, status: code || response.status };
+    }
+    const bytes = await readBounded(response, maxBytes);
+    return { bytes: bytes, status: response.status };
+  } catch (error) {
+    if (timedOut || (error && error.name === "AbortError")) {
+      throw fetchFailure("timeout", "Timeout after " + Math.round(timeoutMs) + " ms", false);
+    }
+    if (error && error.fetchKind) throw error;
+    const message = (error && error.message) || "network error";
+    throw fetchFailure("network", message, false);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function runTransportChain(id, absolute, kind) {
+  const policy = fetchPolicy();
+  const started = performance.now();
+  const deadline = started + policy.budget;
+  const list = transportList(absolute, kind, policy);
+  const attempts = [];
+  let sawTimeout = false;
+  let sawTooLarge = false;
+  let sawRelay = false;
+  let lastMessage = "no transport answered";
+  let lastTransport = "none";
+  for (const transport of list) {
+    const remaining = deadline - performance.now();
+    if (remaining <= 1) {
+      attempts.push(transport.name + ": budget exhausted");
+      break;
+    }
+    const timeout = Math.min(transport.timeout, remaining);
+    const t0 = performance.now();
+    try {
+      const result = await fetchTransport(transport, timeout, policy.maxBytes);
+      const ms = Math.round(performance.now() - t0);
+      const line = "fetch " + absolute + " via " + transport.name + " HTTP " + result.status +
+        " " + ms + "ms " + result.bytes.length + "B";
+      hostLog(line);
+      hostStats.lastFetch = {
+        url: absolute,
+        ok: true,
+        transport: transport.name,
+        status: result.status,
+        ms: ms,
+        bytes: result.bytes.length,
+        totalMs: Math.round(performance.now() - started)
+      };
+      deliverFetch(id, true, result.bytes);
+      return;
+    } catch (error) {
+      const ms = Math.round(performance.now() - t0);
+      const message = (error && error.message) || "transport failed";
+      const fetchKind = (error && error.fetchKind) || "network";
+      lastMessage = message;
+      lastTransport = transport.name;
+      if (transport.relay) sawRelay = true;
+      if (fetchKind === "timeout") sawTimeout = true;
+      if (fetchKind === "too-large") sawTooLarge = true;
+      if (transport.direct && error && error.terminal) {
+        const reason = "HTTP error: " + message.trim();
+        hostLog("fetch " + absolute + " failed via direct (" + ms + "ms): " + message);
+        hostStats.lastFetch = {
+          url: absolute,
+          ok: false,
+          transport: "direct",
+          status: 0,
+          ms: ms,
+          bytes: 0,
+          totalMs: Math.round(performance.now() - started),
+          reason: reason
+        };
+        deliverFetch(id, false, encoder.encode(reason));
+        return;
+      }
+      attempts.push(transport.name + ": " + message + " (" + ms + "ms)");
+      hostLog("fetch " + absolute + " transport " + transport.name + " failed (" +
+        ms + "ms): " + message);
+    }
+  }
+  let reason;
+  if (sawTooLarge) {
+    reason = "Too large: " + lastMessage;
+  } else if (sawTimeout) {
+    reason = "Timeout: " + (attempts.length ? attempts.join("; ") : "all transports timed out");
+  } else if (sawRelay) {
+    reason = "All relays failed: " + (attempts.length ? attempts.join("; ") : lastMessage);
+  } else {
+    reason = "Network error: " + (attempts.length ? attempts.join("; ") : lastMessage);
+  }
+  if (reason.length > 400) reason = reason.slice(0, 397) + "...";
+  const ms = Math.round(performance.now() - started);
+  hostLog("fetch " + absolute + " failed after " + ms + "ms via " + lastTransport + ": " + reason);
+  hostStats.lastFetch = {
+    url: absolute,
+    ok: false,
+    transport: lastTransport,
+    status: 0,
+    ms: ms,
+    bytes: 0,
+    totalMs: ms,
+    reason: reason,
+    attempts: attempts.slice()
+  };
+  deliverFetch(id, false, encoder.encode(reason));
 }
 
 function fetchKind(absolute) {
@@ -296,7 +607,7 @@ function keyEvent(event) {
   const reserved = [
     "Tab", "Escape", "Enter", "Backspace", "ArrowUp", "ArrowDown", "ArrowLeft",
     "ArrowRight", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10",
-    "PageUp", "PageDown", "Home", "End", " "
+    "PageUp", "PageDown", "Home", "End", "Delete", " "
   ];
   if (reserved.includes(event.key) || mod || alt) {
     // F5 and Ctrl+R stay available so a reload can prove persistence.
@@ -371,44 +682,27 @@ function deliverFetch(id, ok, bytes) {
 // the only network access in the system. A CORS, TLS, offline, or HTTP failure
 // is delivered as a reason, so the core can show its error page.
 function hostFetch(id, pointer, length) {
-  let url = "";
+  let absolute = "";
   try {
-    url = decoder.decode(new Uint8Array(api.memory.buffer, pointer, length));
+    const url = decoder.decode(new Uint8Array(api.memory.buffer, pointer, length));
     // A local site uses relative paths; resolve them against the preview URL
     // first, then allow only the two network schemes.
-    const absolute = new URL(url, window.location.href).href;
-    if (!/^https?:/i.test(absolute)) throw new Error("Only http and https addresses can be fetched");
-    const local = new URL(absolute).origin === window.location.origin;
-    const proxied = local ? "" : proxyEndpoint(absolute, fetchKind(absolute));
-    // Without a configured proxy, direct fetch still works for CORS-enabled
-    // servers. The failure text tells the user how to start the proxy.
-    fetch(proxied || absolute, { credentials: "same-origin", redirect: "follow" })
-      .then(async function (response) {
-        if (!response.ok) {
-          let detail = "";
-          try {
-            detail = (await response.text()).trim().slice(0, 240);
-          } catch (error) {
-            /* The status line is still useful. */
-          }
-          throw new Error("HTTP " + response.status + " " + (detail || response.statusText));
-        }
-        const body = new Uint8Array(await response.arrayBuffer());
-        deliverFetch(id, true, body);
-      })
-      .catch(function (error) {
-        let reason = (error && error.message) || "Failed to fetch (network, CORS, TLS, DNS, or offline)";
-        if (error instanceof TypeError) {
-          reason = proxied
-            ? "The fetch proxy did not answer. Is it running? " + (error.message || "network error")
-            : "Failed to fetch (network, CORS, TLS, DNS, or offline). Start the fetch proxy and reopen this page with ?proxy=http://127.0.0.1:8788 to load pages that do not send CORS headers.";
-        }
-        deliverFetch(id, false, encoder.encode(reason));
-      });
+    absolute = new URL(url, window.location.href).href;
+    if (!/^https?:/i.test(absolute)) {
+      throw new Error("Address invalid: only http and https addresses can be fetched");
+    }
   } catch (error) {
-    const reason = (error && error.message) || "Invalid address";
+    const reason = "Address invalid: " + ((error && error.message) || "bad URL");
+    hostLog("fetch failed: " + reason);
+    hostStats.lastFetch = { url: String(absolute), ok: false, transport: "none", status: 0, ms: 0, bytes: 0, reason: reason };
     deliverFetch(id, false, encoder.encode(reason));
+    return;
   }
+  runTransportChain(id, absolute, fetchKind(absolute)).catch(function (error) {
+    const reason = "Network error: " + ((error && error.message) || "unexpected fetch failure");
+    hostLog("fetch " + absolute + " failed: " + reason);
+    deliverFetch(id, false, encoder.encode(reason));
+  });
 }
 
 // Called by the Rust core from inside a real pointer or key event. Opening the
@@ -435,7 +729,7 @@ async function start() {
     const imports = { env: { host_fetch: hostFetch, host_open_external: hostOpenExternal } };
     const module = await WebAssembly.instantiate(await response.arrayBuffer(), imports);
     api = module.instance.exports;
-    for (const name of ["desktop_init", "desktop_tick", "desktop_render", "desktop_pointer", "desktop_key", "desktop_animating", "desktop_status_json", "desktop_browser_html", "desktop_browser_open", "aurora_fetch_result"]) {
+    for (const name of ["desktop_init", "desktop_tick", "desktop_render", "desktop_pointer", "desktop_key", "desktop_animating", "desktop_status_json", "desktop_browser_html", "desktop_browser_open", "desktop_log", "desktop_relays", "aurora_fetch_result"]) {
       if (typeof api[name] !== "function") throw new Error("the module is missing " + name + "; run make preview");
     }
     api.desktop_init(canvas.width, canvas.height);
@@ -523,6 +817,9 @@ window.__wsmo = {
   },
   externalOpens: function () {
     return externalOpens.slice();
+  },
+  lastFetch: function () {
+    return hostStats.lastFetch ? JSON.parse(JSON.stringify(hostStats.lastFetch)) : null;
   }
 };
 

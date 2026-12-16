@@ -43,13 +43,18 @@ and the desktop animates from a millisecond clock.
   Rust pixels.
 - Documentation in this repository and inside the desktop Documents app.
 
-There is no notice page inside the OS. A failed fetch keeps the last good
-document and writes its reason to the Monitor app. YouTube is fetched and laid
-out like any page; playback stays outside wsmOS and the toolbar can hand the
-address to the host's real browser. The kernel does not link the script sandbox
-because it has no `std`; its Browser keeps the built-in `aurora://` pages.
+There is no notice page inside the OS. A failed navigation shows an honest
+error page with the reason, a **Retry** control, and an **Open in your browser**
+action; the reason is also written to Monitor. Online pages load on GitHub Pages
+without a local proxy: the host tries direct `fetch`, then public CORS relays,
+and uses a configured local proxy first. YouTube is fetched and laid out like
+any page; playback stays outside wsmOS and the toolbar can hand the address to
+the host's real browser. The kernel does not link the script sandbox because it
+has no `std`; its Browser keeps the built-in `aurora://` pages.
 
 Read [docs/BROWSER.md](docs/BROWSER.md) for the renderer and fetch path.
+Read [docs/NETWORK.md](docs/NETWORK.md) for the transport chain, limits, and
+privacy costs.
 Read [docs/ENGINE.md](docs/ENGINE.md) for Taffy, Boa, the sandbox budget, the
 similarity measurements, and the WASM size.
 Read [docs/ANIMATIONS.md](docs/ANIMATIONS.md) for every duration and easing.
@@ -72,11 +77,19 @@ boot screen. Click a desktop icon, a dock slot, or use `Ctrl+K` for the
 launcher.
 
 The Browser app opens on `aurora://start`. Select **Tideglass Studio** to load
-the local site. Use the address field for a network page. A failed fetch keeps
-the last good document and writes the reason to the Monitor app.
+the local site. Use the address field for a network page. Clicking or focusing
+the field selects all text, so typing replaces the URL. A failed navigation
+shows an error page with the reason, **Retry**, and **Open in your browser**,
+and writes the reason to Monitor.
 
-To load real pages that do not send CORS headers, start the fetch proxy and
-open the preview with its address:
+Online pages need no local proxy on the live preview. Each non-local request
+goes through a transport chain: direct `fetch`, `proxy.cors.dev`, `cors.page`,
+and AllOrigins, with a configured local proxy first. The chain has a 30 s total
+budget, 10 s direct and 20 s relay timeouts, and a 6 MiB body limit. Add
+`?relays=off` to disable public relays, or use the **Online relays** switch in
+Settings. Details and privacy costs are in [docs/NETWORK.md](docs/NETWORK.md).
+
+To use the fetch proxy as the first transport:
 
 ```sh
 make proxy
@@ -84,7 +97,6 @@ make proxy
 # open http://localhost:3000/preview/?proxy=http://127.0.0.1:8788
 ```
 
-Without the query the preview uses direct `fetch` and keeps the offline site.
 Read [the proxy notes](tools/proxy/README.md) and its
 [security limits](tools/proxy/SECURITY.md).
 
@@ -150,9 +162,10 @@ kernel and opens the Terminal in the browser preview.
 - PNG, JPEG, and BMP decode in pure Rust. A 5000 px image decodes, its layout
   box is capped at 4000 px, and the page scrolls. Images above the decoder
   limits show the alt placeholder instead of failing the page.
-- Cross-origin pages need CORS headers unless the fetch proxy is used. A CORS,
-  TLS, DNS, offline, or HTTP failure keeps the last good document and logs the
-  reason in Monitor. The first load of a session stays empty on failure.
+- Cross-origin pages work through the public relays. A CORS, TLS, DNS,
+  offline, or HTTP failure shows an error page with the reason and logs every
+  transport attempt in Monitor. Public relays can see the URLs you load; a
+  local proxy stays first when you configure it.
 - The proxy is a local development tool. It is not an anonymity service, it
   has no login state, and it must not be exposed to the internet. DNS
   rebinding remains a documented residual risk.
@@ -168,11 +181,11 @@ kernel and opens the Terminal in the browser preview.
 
 | Command | What it checks |
 | --- | --- |
-| `make verify` | Format, Clippy, 191 host tests, repository and documentation checks, the proxy, the WASM ABI, the ISO, and both QEMU boot paths |
+| `make verify` | Format, Clippy, the host tests, repository and documentation checks, the proxy, the WASM ABI, the ISO, and both QEMU boot paths |
 | `make proxy-test` | Builds and tests the Rust fetch proxy, including hostile URLs and size caps |
 | `make wasm` | Builds the Rust module and runs 61 Wasmtime ABI checks |
 | `make preview` | Rebuilds the preview module and runs the same 61 checks against the committed copy |
-| `make preview-browser` | Builds the proxy, then runs 148 Chromium app/hostile checks, 15 proxied-page checks, and 36 engine checks. It needs Playwright and Chromium |
+| `make preview-browser` | Builds the proxy, then runs 154 Chromium app/hostile checks, 58 transport-chain checks (42 stub + 16 live), 15 proxied-page checks, and 36 engine checks. It needs Playwright and Chromium |
 | `make engine-browser` | Runs only the Taffy and Boa fixture gate, including the real Wikipedia article through the proxy |
 | `python3 os/scripts/qemu-test.py --app-screenshots docs/images/kernel-pages` | Boots the kernel and runs 67 checks, including five app-page captures |
 
@@ -181,10 +194,12 @@ and closes its window, and covers keyboard, focus loss, empty and 4 KB fields,
 control characters, invalid UTF-8, a 2 KB URL, a 20-step link chain, a
 200-row table, a 5000 px image, rapid clicks, outside clicks, and a drag past
 the edge. It reports peak heap, peak WASM memory, and the slowest frame, and
-fails above 33 ms at 1x CPU. The proxy suite loads Debian, Wikipedia, a proxied
-local page, CSS images, YouTube's real page or a network error, and the host
-bridge. The engine suite loads 13 fixtures, checks real clicks and timers, stops
-a runaway loop, and renders 4000 nodes and 300 links. See
+fails above 33 ms at 1x CPU. The transport suite stubs every chain order,
+timeout, budget, size, gzip, and all-fail case, then loads example.com, Hacker
+News, Debian, and the Wikipedia Rust article through the live chain. The proxy
+suite loads a proxied local page and YouTube's real page or a network error. The
+engine suite loads 13 fixtures, checks real clicks and timers, stops a runaway
+loop, and renders 4000 nodes and 300 links. See
 [docs/TESTING.md](docs/TESTING.md) for the full matrix and the proof images.
 
 ## Repository map
@@ -205,6 +220,7 @@ os/scripts/                  Kernel, WASM, ISO builders and QEMU harness
 os/tests/wasm_smoke.py       Executes the real WASM ABI with Wasmtime
 os/tests/preview_browser.py  Chromium app, keyboard, and hostile-input test
 os/tests/proxy_browser.py    Chromium real-page and proxy test
+os/tests/transport_browser.py Chromium transport chain, error page, and live page test
 os/tests/engine_browser.py   Taffy and script fixture gate in Chromium
 os/tests/layout_similarity.py Chromium-vs-OS pixel comparison and diff images
 ```

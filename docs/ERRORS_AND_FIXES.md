@@ -3,6 +3,54 @@
 Each entry records a real failure, its root cause, the fix, and the check that
 proves the fix. Dates are Europe/Berlin.
 
+## 2026-12-16 - Live preview had no online browsing, and the address field appended text
+
+**Symptom.** On the live GitHub Pages preview, clicking the address field and
+pressing Ctrl+A, then typing `example.com`, produced
+`aurora://startexample.com`, and Enter left a blank white page with a red field
+outline. The real browser network log showed one failed direct request to
+`https://example.com/` and no relay request. Joni had no computer, so the local
+proxy path was not usable for him.
+
+**Root cause.** `docs/preview/host.js` only tried direct `fetch` or an explicitly
+configured local proxy (`?proxy=` or localStorage). The older working builds
+had public relay fallbacks or a server bridge. On static Pages the direct path
+fails on CORS, and there was no fallback. The address key handler inserted
+typed text at the end instead of replacing the selection, and the invalid
+Enter path did not focus and select the field. The Rust Browser kept the old
+HTML and had no error document, so a failed first load painted an empty white
+page. The old README and STATUS claim that online requires a local proxy was
+wrong for the host with relays.
+
+**Fix.** `host.js` now runs every non-local HTTP(S) request, page and
+subresource, through: configured local proxy first, else direct `fetch`, then
+`proxy.cors.dev`, `cors.page`, and AllOrigins (parsing the JSON `contents`
+field and `status.http_code`). It has a 10 s direct timeout, 20 s relay
+proxy timeout, 30 s total budget, 6 MiB body limit, abort on failure, GET only,
+no cookies or credentials, and logs transport, status, and timing through
+`desktop_log`. Settings, `?relays=off`, and `wsmo.relays.v1` disable relays.
+
+The Rust session adds full address selection and caret editing (click/focus
+select all, Ctrl+A, Backspace, Delete, Home, End, arrows, Escape), keeps focus
+with all text selected on an empty or invalid Enter, and builds an honest
+error page with the reason, Retry, and Open in your browser for every failed
+navigation. Unknown `aurora://` addresses are invalid instead of blank. The
+start page hint about CORS and failed fetches was removed.
+
+**Verification.** `os/tests/transport_browser.py` passes 58 checks (42 stub
+chain/timeout/budget/size/gzip/all-fail/error-page/local-proxy checks and 16
+live checks). Live runs loaded example.com in 0.49 s (proxy.cors.dev, 545
+bytes), Hacker News in 1.52 s (proxy.cors.dev, 32,159 bytes), Debian in 1.76 s
+(proxy.cors.dev, 14,100 bytes), and the Wikipedia Rust article in 1.57 s
+(AllOrigins, 477,884 bytes), each with a title, visible text, styling, and a
+Monitor transport line. The app/hostile suite passes 154 checks including the
+address-field and error-page cases. See [NETWORK.md](NETWORK.md).
+
+**Prevention.** The transport unit tests stub each relay order and failure
+mode, and the preview app suite drives click-select-all, Ctrl+A, invalid
+Enter, Escape, Retry, and Open against the built preview. Documentation now
+describes relays as the Pages path and the local proxy as optional first.
+
 ## 2026-12-15 - Clippy read no target config from the repository root
 
 **Symptom.** `make clippy` failed in the WASM step: `getrandom 0.4.4` reported

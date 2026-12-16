@@ -235,6 +235,24 @@ pub extern "C" fn desktop_key(
     handled as i32
 }
 
+/// Append one line to the Monitor browser log. The host reports transport
+/// names, HTTP status, and timing here; nothing is painted in the page.
+#[no_mangle]
+pub extern "C" fn desktop_log(ptr: *const u8, len: usize) -> i32 {
+    desk().log_browser(s(ptr, len));
+    1
+}
+
+/// Non-zero when the Settings app allows the public relay fallback.
+#[no_mangle]
+pub extern "C" fn desktop_relays() -> i32 {
+    if desk().relays_enabled() {
+        1
+    } else {
+        0
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn desktop_clock(ptr: *const u8, len: usize) {
     desk().set_clock(s(ptr, len));

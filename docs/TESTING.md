@@ -17,7 +17,7 @@ Run every command from the repository root.
 | `make preview` | Rebuilds the module, copies it to `docs/preview/aurora.wasm`, and runs the same 61 checks against the committed copy | Rust WASM target, Python Wasmtime |
 | `make proxy` | Builds the Rust fetch proxy in release mode | Rust stable |
 | `make proxy-test` | Runs 13 unit and 10 integration proxy tests plus Clippy. Covers rewriting, script removal, redirects, size caps, cookies, private addresses, and upstream errors | Rust stable |
-| `make preview-browser` | Builds the proxy, starts a local server, and drives the real `host.js` in Chromium. Runs the 148-check app/hostile suite, the 15-check proxied-page suite, and the 36-check engine suite | Playwright and Chromium |
+| `make preview-browser` | Builds the proxy, starts a local server, and drives the real `host.js` in Chromium. Runs the 154-check app/hostile suite, the 58-check transport-chain suite (42 stub + 16 live), the 15-check proxied-page suite, and the 36-check engine suite | Playwright and Chromium |
 | `make engine-browser` | Runs only the 36-check Taffy and Boa fixture gate, with the real Wikipedia article through the proxy | Playwright and Chromium |
 | `make kernel` | Builds the freestanding kernel ELF image | Rust kernel target, `objcopy` |
 | `make tools` | Extracts GRUB, xorriso, and QEMU under the ignored `os/.tools/` prefix when the host has no root access | Python 3.11+, network, `dpkg-deb` |
@@ -40,10 +40,11 @@ rejects a data-only ISO, boots the forced `grub-mkimage` + `xorriso` fallback,
 and rebuilds the primary image at the end.
 
 The gate prints its own counts. Treat the printed result as the source of
-truth for the host suites. The fixed counts in this document are 171 unit and
-20 integration host tests with the script feature (163 + 20 without it), 61
-Wasmtime checks, 148 Chromium app/hostile checks, 15 proxied-page checks, 36
-engine checks, and 67 kernel checks with app screenshots.
+truth for the host suites. The fixed counts in this document are 175 unit and
+20 integration host tests with the script feature (167 + 20 without it), 61
+Wasmtime checks, 154 Chromium app/hostile checks, 58 transport-chain checks,
+15 proxied-page checks, 36 engine checks, and 67 kernel checks with app
+screenshots.
 
 ## What is asserted
 
@@ -103,7 +104,7 @@ committed module therefore fails.
 ### Chromium host test
 
 `python3 os/tests/preview_browser.py` executes the real `host.js` in Chromium
-against a local static server. Its 148 checks cover:
+against a local static server. Its 154 checks cover:
 
 - Boot readiness, `Enter`, the desktop, the icons, and the launcher shortcut
   before the first pointer click.
@@ -115,8 +116,11 @@ against a local static server. Its 148 checks cover:
   UTF-8, a 2048-character URL, a 20-step real link chain, a huge page, a
   200-row table, a 5000 px image, rapid repeated clicks, clicks outside every
   window, and a window drag past the screen edge.
-- Failed loads: a bad address keeps the last good page and reaches the error
-  phase; local pages still load after the hostile sequence.
+- Failed loads: a failed address shows the error page with Retry and Open, and
+  clears the previous document; an invalid address keeps the field focused with
+  all text selected. Clicking the field selects all, Ctrl+A selects all, typing
+  replaces, and Escape restores the last URL. Local pages still load after the
+  hostile sequence.
 - Animations: p95 and max frame cost, 5-frame strips, and reduced motion.
 - Memory and time: peak JS heap, peak WASM memory, and the slowest frame are
   reported. A frame above 33 ms at 1x CPU fails the run.
@@ -134,10 +138,18 @@ checks cover:
 - A real Wikipedia article through the proxy, plus captures at 1024x768 and
   412x915.
 
+`python3 os/tests/transport_browser.py` starts a local preview server and
+stubs the transport endpoints in Chromium. Its 42 stub checks cover chain
+order, direct fail → `proxy.cors.dev`, relay HTTP failure → `cors.page`,
+AllOrigins JSON, slow relay timeout, all-timeout, dead relays, oversized body,
+real gzip decoding through a local HTTP server, all-fail error pages, the local
+proxy staying first, and relays off. Its 16 live checks load example.com,
+Hacker News, Debian, and the Wikipedia Rust article and assert a title, visible
+text, styling, a Monitor transport line, and enter-to-paint timing.
+
 `python3 os/tests/proxy_browser.py` starts a local upstream server and the
 proxy. Its 15 checks cover:
 
-- `https://example.com` and `https://www.wikipedia.org` through `/fetch`.
 - A proxied local page with styling, a CSS `url()` image, and local PNG/JPEG.
 - YouTube's real page or a network error, with **open in real browser** in the
   window chrome and no in-page notice.

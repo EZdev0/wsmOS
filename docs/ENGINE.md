@@ -117,7 +117,9 @@ with flex, grid, a table, and wrapped text. The WebAssembly host compiles
 functions lazily, so this puts the one-time layout and paint compile on the
 boot screen instead of the first Browser open.
 
-The module has one network path: `host_fetch`. The sandbox has no `fetch`,
+The module has one network path: `host_fetch`. The host adds `desktop_log`
+for transport log lines and `desktop_relays` for the Online relays setting;
+the page sandbox cannot call either. The sandbox has no `fetch`,
 `XMLHttpRequest`, `WebSocket`, `Worker`, or `importScripts`. A page cannot
 open a socket, read the VFS, or start a process.
 
@@ -162,6 +164,7 @@ and the unsupported CSS subset (position, media queries, some grid templates)
 explain the rest, especially on Debian. The flex fixture, which uses only the
 supported subset, is the control.
 - `make wasm` measures the module size: the module was 984,537 bytes before
-  Boa and is **9,126,437 bytes** with Taffy and Boa (release, SIMD128). The
+  Boa and is **9,158,849 bytes** with Taffy, Boa, and the error/transport
+  support (release, SIMD128). The
   growth is the interpreter. `make preview` proves the committed copy answers
   the current ABI.

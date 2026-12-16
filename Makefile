@@ -44,6 +44,7 @@ preview: wasm
 preview-browser: preview proxy
 	$(PYTHON) os/tests/preview_browser.py
 	$(PYTHON) os/tests/proxy_browser.py
+	$(PYTHON) os/tests/transport_browser.py
 	$(PYTHON) os/tests/engine_browser.py
 
 # The layout and script gate alone, with the fixtures and the real page.

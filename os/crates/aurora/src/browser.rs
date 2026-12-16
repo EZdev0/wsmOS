@@ -138,6 +138,60 @@ impl Page {
             .map(|b| b.id)
     }
 
+    /// Whether the link at a document coordinate carries `target=_blank`.
+    pub fn is_target_blank(&self, x: i32, y: i32) -> bool {
+        let Some(link) = self
+            .layout
+            .links
+            .iter()
+            .rev()
+            .find(|l| x >= l.x && x < l.x + l.w && y >= l.y && y < l.y + l.h)
+        else {
+            return false;
+        };
+        matches!(self.doc.attr(link.node, "target"), Some(value) if value.trim().eq_ignore_ascii_case("_blank"))
+    }
+
+    /// Vertical scroll offset for a same-page `#id` anchor. The layout keeps
+    /// text positions; the first text item after the target element marks the
+    /// offset. Unknown ids return the top of the page.
+    pub fn anchor_offset(&self, id: &str) -> i32 {
+        if id.is_empty() {
+            return 0;
+        }
+        let target = self
+            .doc
+            .nodes
+            .iter()
+            .enumerate()
+            .find_map(|(index, node)| match &node.kind {
+                crate::html::NodeKind::Element { attrs, .. }
+                    if attrs
+                        .iter()
+                        .any(|(name, value)| name == "id" && value == id) =>
+                {
+                    Some(index)
+                }
+                _ => None,
+            });
+        let Some(target) = target else {
+            return 0;
+        };
+        let text = self.doc.text_content(target);
+        let needle: String = text.trim().chars().take(24).collect();
+        if needle.is_empty() {
+            return 0;
+        }
+        for item in &self.layout.items {
+            if let Item::Text { y, text, .. } = item {
+                if !text.trim().is_empty() && needle.contains(text.trim()) {
+                    return (*y - 16).max(0);
+                }
+            }
+        }
+        0
+    }
+
     /// Raw `src` values of every `<img>` in document order, without duplicates.
     pub fn image_sources(&self) -> Vec<String> {
         let mut out = Vec::new();

@@ -599,14 +599,27 @@ def run_hostile_suite(page, check, width: int, height: int) -> None:
     page.keyboard.press("Control+w")
     page.wait_for_timeout(180)
 
-    # An empty address returns to the start page; a 2 KB address must not
-    # hang the loading state.
+    # An empty address shows a clear error and keeps the field selected; a
+    # 2 KB address must not hang the loading state.
     open_app(page, "Horizon Browser", "Horizon")
     page.keyboard.press("Control+l")
     clear_address(page)
     page.keyboard.press("Enter")
     page.wait_for_timeout(300)
-    check("an empty browser address returns to the start page", status(page)["browser"]["url"] == "aurora://start" and status(page)["browser"]["phase"] == "idle", status(page)["browser"])
+    current = status(page)
+    check(
+        "an empty browser address shows an error and keeps the field focused",
+        current["browser"]["phase"] == "error"
+        and current["browser"]["editing"]
+        and "Address invalid" in current["browser"]["error"],
+        current["browser"],
+    )
+    check(
+        "the empty-address error page is not blank",
+        "Page did not load" in page.evaluate("window.__wsmo.browserHtml()"),
+        page.evaluate("window.__wsmo.browserHtml()")[:200],
+    )
+    page.keyboard.press("Escape")
     huge_url = "https://" + "a" * 2040
     set_address(page, huge_url)
     current = status(page)
@@ -791,7 +804,7 @@ def main() -> int:
                 else None,
             )
             page.on("request", lambda request: requests.append(request.url))
-            page.goto(base, wait_until="load")
+            page.goto(base + "?relays=off", wait_until="load")
             ready(page)
             check("the page reports ready after desktop_init", page.evaluate("window.__wsmo.ready()"))
             current = status(page)
@@ -897,10 +910,36 @@ def main() -> int:
             current = status(page)
             check("a blocked fetch shows the error phase", current["browser"]["phase"] == "error", current["browser"])
             check("the failed load states the reason", bool(current["browser"]["error"]), current["browser"])
-            check("no Retry or Start action appears in the page", not any(link["href"].startswith("file:action/") for link in current["links"]), current["links"][:4])
-            check("the failed load keeps the last page", "Tideglass Studio" in page.evaluate("window.__wsmo.browserHtml()"), "last page lost")
-            check("the kept page keeps its own link base", bool(current["links"]) and not any("blocked.invalid" in link["href"] for link in current["links"]), current["links"][:3])
-            check("the failure reason reaches the Monitor log", any("blocked.invalid" in line for line in current["browserLog"][-6:]), current["browserLog"][-3:])
+            check("the error page offers Retry and Open in your browser", any(link["href"] == "file:action/browser/retry" for link in current["links"]) and any(link["href"] == "file:action/browser/external" for link in current["links"]), current["links"][:6])
+            check("the failed load shows the error page, not a blank or old page", "Page did not load" in page.evaluate("window.__wsmo.browserHtml()") and "Tideglass Studio" not in page.evaluate("window.__wsmo.browserHtml()"), page.evaluate("window.__wsmo.browserHtml()")[:200])
+            check("the error page has no leftover page links", all(link["href"].startswith("file:action/") for link in current["links"]), current["links"][:4])
+            check("the failure reason reaches the Monitor log", any("blocked.invalid" in line for line in current["browserLog"][-8:]), current["browserLog"][-3:])
+
+            # Address-field keyboard: click selects all, typing replaces, Ctrl+A
+            # selects all, Enter on an invalid address keeps the text selected,
+            # and Escape restores the last URL.
+            rect = browser_window(current)
+            page.mouse.click(rect["x"] + 130, rect["y"] + 38 + 22)
+            page.wait_for_timeout(80)
+            page.keyboard.type("site/index.html")
+            page.wait_for_timeout(120)
+            current = status(page)
+            check("clicking the address selects all and typing replaces it", current["browser"]["editing"] and current["browser"]["input"] == "site/index.html", current["browser"])
+            page.keyboard.press("Control+a")
+            page.keyboard.type("example.com")
+            page.wait_for_timeout(120)
+            current = status(page)
+            check("Ctrl+A selects all and typing replaces the field", current["browser"]["input"] == "example.com", current["browser"])
+            page.keyboard.press("Control+a")
+            page.keyboard.type("aurora://startexample.com")
+            page.keyboard.press("Enter")
+            page.wait_for_timeout(300)
+            current = status(page)
+            check("an invalid address shows an error and keeps the field selected", current["browser"]["phase"] == "error" and current["browser"]["editing"] and current["browser"]["selectionStart"] == 0 and current["browser"]["selectionEnd"] == len(current["browser"]["input"]), current["browser"])
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(120)
+            current = status(page)
+            check("Escape restores the last URL and drops focus", not current["browser"]["editing"] and current["browser"]["input"] == current["browser"]["url"], current["browser"])
 
             # Reduced motion is a real switch, not a paint trick.
             page.keyboard.press("Control+t")
@@ -952,7 +991,7 @@ def main() -> int:
                 is_mobile=True,
             )
             mobile = phone.new_page()
-            mobile.goto(base + "?touch=1", wait_until="load")
+            mobile.goto(base + "?relays=off&touch=1", wait_until="load")
             ready(mobile)
             # A phone has no Enter key: tapping the boot screen must enter.
             mobile.touchscreen.tap(200, 400)
@@ -1007,7 +1046,7 @@ def main() -> int:
             suite_page = suite.new_page()
             suite_errors: list[str] = []
             suite_page.on("pageerror", lambda error: suite_errors.append(str(error)))
-            suite_page.goto(base + "?apps=1", wait_until="load")
+            suite_page.goto(base + "?relays=off&apps=1", wait_until="load")
             ready(suite_page)
             suite_page.keyboard.press("Enter")
             suite_page.wait_for_timeout(500)
@@ -1037,7 +1076,7 @@ def main() -> int:
                 ):
                     shot = browser.new_context(viewport={"width": width, "height": height})
                     visual = shot.new_page()
-                    visual.goto(base + "?shots=" + suffix, wait_until="load")
+                    visual.goto(base + "?relays=off&shots=" + suffix, wait_until="load")
                     ready(visual)
                     visual.keyboard.press("Enter")
                     visual.wait_for_timeout(600)
@@ -1050,7 +1089,7 @@ def main() -> int:
                 ):
                     shot = browser.new_context(viewport={"width": 1024, "height": 768})
                     visual = shot.new_page()
-                    visual.goto(base + "?strip=" + kind, wait_until="load")
+                    visual.goto(base + "?relays=off&strip=" + kind, wait_until="load")
                     ready(visual)
                     visual.keyboard.press("Enter")
                     visual.wait_for_timeout(600)

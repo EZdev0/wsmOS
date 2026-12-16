@@ -208,3 +208,23 @@ its run is visible in the Actions tab.
   (152962254116): `success`, completed 22:24:23 UTC. The direct ELF, GRUB ISO,
   data-only guard, forced fallback, and primary-image restore all passed with
   48 boot checks each.
+
+### Feature-branch run 49914544180 - success (online transport and error pages)
+
+- Repository: <https://github.com/EZdev0/wsmOS>
+- Branch: `freebuff/online-transport`; pull request
+  <https://github.com/EZdev0/wsmOS/pull/3>, merged into `main` as `abbddb6`
+- Commit: `a5f3279f47de4d33e90e3094fd2234f97ff1ed94`
+- Event: push; run number 34, attempt 1
+- Conclusion: `success`, completed 2026-12-16 22:07:28 UTC
+- Run: <https://github.com/EZdev0/wsmOS/actions/runs/49914544180>
+- Job `Repository, Rust, and WebAssembly verification` (153836573986):
+  `success`, completed 22:02:49 UTC. Repository checks, 167 + 20 host tests
+  without scripts and 175 + 20 with the script feature, Clippy on host, WASM,
+  and kernel, the fetch proxy tests, the 9,158,849-byte WASM build, 61
+  Wasmtime checks, the committed-preview ABI check, 154 app/hostile, 58
+  transport-chain (42 stub + 16 live), 15 proxy, and 36 engine Chromium checks,
+  and the WASM artifact upload all passed.
+- Job `QEMU boot verification (direct ELF, GRUB ISO, forced fallback)`
+  (153841810655): `success`, completed 22:07:27 UTC. The direct ELF, GRUB ISO,
+  data-only guard, forced fallback, and primary-image restore all passed.

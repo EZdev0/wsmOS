@@ -605,3 +605,7 @@ Enter opens the selected card.
 frames); earlier runs on the shared VM showed isolated browser jitter spikes.
 - CI clippy on `x86_64-unknown-none` failed because the kernel `Session`
 initializer lacked the new `native` field; the kernel now passes `native: None`.
+- QEMU's terminal viewport check failed because non-Browser windows without
+native data painted the static app card even when a focus-local page was
+present. The compositor now paints `window.content` in that case; the ELF
+boot suite passed 48 checks locally.

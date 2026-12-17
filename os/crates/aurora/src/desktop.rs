@@ -1240,6 +1240,17 @@ impl DesktopRenderer {
             }
         } else if let Some(data) = native.filter(|data| data.app == window.app) {
             native_apps::paint(target, data);
+        } else if let Some(page) = window.content {
+            // Kernel and fallback hosts pass a focus-local page instead of
+            // live native data; keep their document view interactive.
+            page.paint_clipped(
+                target,
+                window.scroll,
+                content.x,
+                content.y,
+                content.width,
+                content.height,
+            );
         } else {
             // Unfocused native windows without a live view use the same
             // vector card language instead of the legacy HTML page.

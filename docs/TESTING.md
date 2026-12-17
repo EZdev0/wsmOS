@@ -316,3 +316,18 @@ stagger, Settings/Calculator/Files/Docs/Editor hit boxes, launcher arrow
 selection, double-click maximize, and existing render and budget checks.
 `preview_browser.py` keeps 154 checks including the 33 ms frame guard and
 memory stats. Before/after screenshots live in `docs/images/ui/`.
+
+## UI round 3 tests (2026-12-17)
+
+- `cargo test -p aurora --lib`: 185 passed. New tests cover Files row-click
+  and arrow-key previews, Files scrolling past twelve entries with wheel clamp
+  and last-row click, scrolled Files UP hit box, scrolled Docs library hit box,
+  scrolled Settings hit box, browser start hit/height, browser error hit, and
+  `markdown_height` growth with blockquotes and code cards.
+- `preview_browser.py`: 154 passed. Clean run: heap peak 11,900,000 B, wasm
+  peak 44,367,872 B, slowest frame 27.5 ms, 0 slow frames. The Settings main
+  action test now clicks the cyan chip using the current native card layout.
+- `make preview`: 61 Wasmtime smoke checks passed; module 9,357,242 bytes.
+- `make qemu-test`: 48 QEMU ELF boot checks passed.
+- Round-3 screenshots are under `docs/images/ui/round3/` (17 screens at
+  1024x768 and 412x915).

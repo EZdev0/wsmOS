@@ -244,6 +244,9 @@ pub struct DesktopSession {
     browser_built_rev: u32,
     docs_page: Option<usize>,
     files_preview: Option<(String, String)>,
+    files_selected: usize,
+    /// Last pointer position in screen coordinates, for hover feedback.
+    pointer: Option<(i32, i32)>,
     pages: [Option<Page>; 10],
     page_widths: [i32; 10],
     launcher_backdrop: Option<Framebuffer>,
@@ -332,6 +335,8 @@ impl DesktopSession {
             browser_built_rev: 0,
             docs_page: None,
             files_preview: None,
+            files_selected: 0,
+            pointer: None,
             pages: core::array::from_fn(|_| None),
             page_widths: [0; 10],
             launcher_backdrop: None,
@@ -1408,6 +1413,7 @@ impl DesktopSession {
     // ---------------------------------------------------------------- pointer
 
     pub fn pointer_down(&mut self, x: i32, y: i32) -> bool {
+        self.pointer = Some((x, y));
         if self.stage != ShellPhase::Desktop {
             self.enter_workspace();
             return true;
@@ -1574,6 +1580,11 @@ impl DesktopSession {
     }
 
     pub fn pointer_move(&mut self, x: i32, y: i32) -> bool {
+        let moved = self.pointer != Some((x, y));
+        self.pointer = Some((x, y));
+        if moved && self.wm.focused_id().is_some() && !self.launcher_open() {
+            self.dirty = true;
+        }
         if self.launcher_open() {
             let results = apps::launch_filter(&self.query);
             let hover = results.iter().enumerate().find_map(|(index, _)| {
@@ -1686,37 +1697,57 @@ impl DesktopSession {
         // the layout constants in `native_apps.rs` so scroll reveals every card.
         let native_height = match window.app {
             DesktopApp::Overview => 670,
-            DesktopApp::Settings => 470,
+            DesktopApp::Settings => 500,
             DesktopApp::Monitor => {
                 let cols = if content.width < 540 { 2 } else { 4 };
                 let rows = (4 + cols - 1) / cols;
                 46 + rows * 114 + 98 + 64 + 46 + 8 * 24 + 10 + 140
             }
-            DesktopApp::Docs => match self.docs_page {
-                Some(index) => {
-                    let markdown = DOC_FILES
-                        .get(index)
-                        .map(|(_, _, markdown)| *markdown)
-                        .unwrap_or("");
-                    let width = content.width.max(120) as usize;
-                    let chars_per_line = ((width.saturating_sub(60)) / 7).max(20);
-                    let wrapped = markdown.chars().count() / (chars_per_line * 3 / 4).max(16)
-                        + markdown.lines().count();
-                    180 + wrapped as i32 * 21
+            DesktopApp::Docs => {
+                let (_, cx_rel, _) = crate::native_apps::docs_dims(content.width);
+                let pad = if content.width < 480 { 14 } else { 20 };
+                let cw = (content.width - cx_rel - pad).max(80);
+                let header = if content.width < 480 { 52 } else { 82 };
+                match self.docs_page {
+                    Some(index) => {
+                        let markdown = DOC_FILES
+                            .get(index)
+                            .map(|(_, _, markdown)| *markdown)
+                            .unwrap_or("");
+                        header + crate::native_apps::markdown_height(cw, markdown) + 44
+                    }
+                    None => {
+                        let cols = if cw > 620 { 2 } else { 1 };
+                        let rows = (DOC_FILES.len() as i32 + cols - 1) / cols;
+                        header + 12 + rows * 60 + 56
+                    }
                 }
-                None => {
-                    let cols = if content.width > 700 { 2 } else { 1 };
-                    let rows = (DOC_FILES.len() as i32 + cols - 1) / cols;
-                    96 + rows * 62 + 30
-                }
-            },
+            }
             DesktopApp::Editor if self.editor_preview => 400,
-            DesktopApp::Files
-            | DesktopApp::Editor
-            | DesktopApp::Calculator
-            | DesktopApp::Terminal => content.height,
+            DesktopApp::Files => {
+                let entries = self.os.vfs.list(&self.os.cwd).map(|v| v.len()).unwrap_or(0) as i32;
+                // Total content height: header, rows, preview pane minimum, and
+                // the compact storage card reserved above mobile bottom.
+                let reserve = if content.width < 500 { 78 } else { 0 };
+                66 + entries * 44 + 8 + 104 + reserve
+            }
+            DesktopApp::Editor | DesktopApp::Calculator | DesktopApp::Terminal => content.height,
             _ => 0,
         };
+        if window.app == DesktopApp::Browser
+            && (self.browser_phase == BrowserPhase::Error
+                || self.browser_url == "aurora://start"
+                || (self.browser_phase == BrowserPhase::Loading && self.browser_html.is_none()))
+        {
+            let height = if self.browser_url == "aurora://start"
+                && self.browser_phase != BrowserPhase::Error
+            {
+                crate::native_apps::browser_start_height(content.width)
+            } else {
+                content.height
+            };
+            return (height - content.height).max(0);
+        }
         if native_height > 0 && window.app != DesktopApp::Browser {
             return (native_height - content.height).max(0);
         }
@@ -1779,6 +1810,31 @@ impl DesktopSession {
             // paint their content at `y - scroll`, so hit tests use the same
             // content-space coordinate directly.
             let ny = local_y;
+            if app == DesktopApp::Browser {
+                let visible_y = local_y - self.scroll;
+                if self.browser_phase == BrowserPhase::Error {
+                    if let Some(action) = crate::native_apps::browser_error_hit(
+                        nx,
+                        visible_y,
+                        content.width,
+                        content.height,
+                    ) {
+                        self.action(&format!("browser/{}", action));
+                        return;
+                    }
+                } else if self.browser_url == "aurora://start" {
+                    if let Some(url) = crate::native_apps::browser_start_hit(
+                        nx,
+                        local_y,
+                        content.width,
+                        content.height,
+                        self.scroll,
+                    ) {
+                        self.browser_open(url);
+                        return;
+                    }
+                }
+            }
             match app {
                 DesktopApp::Settings => {
                     crate::native_apps::settings_hit(nx, ny, content.width, content.height)
@@ -1789,9 +1845,18 @@ impl DesktopSession {
                         .map(|key| format!("file:action/calc/{}", key))
                 }
                 DesktopApp::Files => {
-                    let entries = self.os.vfs.list(&self.os.cwd).unwrap_or_default();
-                    crate::native_apps::files_hit(nx, ny, content.width, &entries, &self.os.cwd)
-                        .map(|action| format!("file:action/{}", action))
+                    let mut entries = self.os.vfs.list(&self.os.cwd).unwrap_or_default();
+                    entries
+                        .sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.cmp(&b.name)));
+                    crate::native_apps::files_hit(
+                        nx,
+                        ny,
+                        content.width,
+                        &entries,
+                        &self.os.cwd,
+                        self.scroll,
+                    )
+                    .map(|action| format!("file:action/{}", action))
                 }
                 DesktopApp::Docs => crate::native_apps::docs_hit(
                     nx,
@@ -1878,12 +1943,14 @@ impl DesktopSession {
                 let _ = self.os.vfs.mkdir_p(&self.os.cwd);
             }
             self.files_preview = None;
+            self.files_selected = 0;
             self.dirty = true;
             return;
         }
         if action == "root" {
             self.os.cwd = String::from("/");
             self.files_preview = None;
+            self.files_selected = 0;
             self.dirty = true;
             return;
         }
@@ -1910,16 +1977,27 @@ impl DesktopSession {
                 self.os.cwd = parent;
             }
             self.files_preview = None;
+            self.files_selected = 0;
             self.dirty = true;
             return;
         }
         if let Some(target) = action.strip_prefix("open/") {
-            let target = target.replace("%20", " ");
+            let mut target = target.replace("%20", " ");
+            if !target.starts_with('/') {
+                target.insert(0, '/');
+            }
             if self.os.vfs.is_dir(&target) {
                 self.os.cwd = target;
                 self.files_preview = None;
+                self.files_selected = 0;
             } else if let Ok(bytes) = self.os.vfs.read(&target) {
                 let text = String::from_utf8_lossy(bytes).into_owned();
+                let name = target.rsplit('/').next().unwrap_or("");
+                if let Ok(entries) = self.os.vfs.list(&self.os.cwd) {
+                    if let Some(index) = entries.iter().position(|entry| entry.name == name) {
+                        self.files_selected = index;
+                    }
+                }
                 self.files_preview = Some((target, text));
             }
             self.dirty = true;
@@ -2042,6 +2120,10 @@ impl DesktopSession {
             if self.wm.focused_app() == Some(DesktopApp::Browser) && self.browser_focus {
                 return self.browser_key(key_name, ch, ctrl);
             }
+            if self.wm.focused_app() == Some(DesktopApp::Docs) && self.docs_page.is_some() {
+                self.action("doc/index");
+                return true;
+            }
             if self.wm.focused_id().is_some() {
                 self.wm.blur();
                 self.dirty = true;
@@ -2103,20 +2185,74 @@ impl DesktopSession {
                 }
                 true
             }
-            DesktopApp::Files => match key_name {
-                "ArrowUp" | "Backspace" => {
-                    self.action("up");
+            DesktopApp::Docs => match key_name {
+                "Enter" | " " if self.docs_page.is_none() => {
+                    self.action("doc/0");
                     true
                 }
-                "Enter" => {
-                    if let Some((path, _)) = self.files_preview.take() {
-                        self.os.cwd = parent_path(&path);
-                        self.dirty = true;
+                "ArrowLeft" => {
+                    if let Some(index) = self.docs_page {
+                        if index > 0 {
+                            self.action(&format!("doc/{}", index - 1));
+                        }
                     }
+                    true
+                }
+                "ArrowRight" => {
+                    if let Some(index) = self.docs_page {
+                        if index + 1 < DOC_FILES.len() {
+                            self.action(&format!("doc/{}", index + 1));
+                        }
+                    }
+                    true
+                }
+                "Escape" => {
+                    self.action("doc/index");
                     true
                 }
                 _ => false,
             },
+            DesktopApp::Files => {
+                let mut entries = self.os.vfs.list(&self.os.cwd).unwrap_or_default();
+                entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.cmp(&b.name)));
+                match key_name {
+                    "Backspace" => {
+                        self.action("up");
+                        true
+                    }
+                    "ArrowDown" | "ArrowUp" => {
+                        if entries.is_empty() {
+                            return true;
+                        }
+                        let last = entries.len() - 1;
+                        self.files_selected = if key_name == "ArrowDown" {
+                            (self.files_selected + 1).min(last)
+                        } else {
+                            self.files_selected.saturating_sub(1)
+                        };
+                        if let Some(entry) = entries.get(self.files_selected) {
+                            let target =
+                                format!("{}/{}", self.os.cwd.trim_end_matches('/'), entry.name);
+                            if entry.is_dir {
+                                self.files_preview = None;
+                            } else if let Ok(bytes) = self.os.vfs.read(&target) {
+                                self.files_preview =
+                                    Some((target, String::from_utf8_lossy(bytes).into_owned()));
+                            }
+                        }
+                        true
+                    }
+                    "Enter" => {
+                        if let Some(entry) = entries.get(self.files_selected) {
+                            let target =
+                                format!("{}/{}", self.os.cwd.trim_end_matches('/'), entry.name);
+                            self.action(&format!("open/{}", target));
+                        }
+                        true
+                    }
+                    _ => false,
+                }
+            }
             _ => {
                 let _ = shift;
                 false
@@ -2377,9 +2513,34 @@ impl DesktopSession {
         let active_rect = self
             .wm
             .focused()
-            .map(|window| content_rect(window.rect))
+            .map(|window| {
+                if window.app == DesktopApp::Browser {
+                    DesktopRenderer::browser_content_rect(window.rect)
+                } else {
+                    content_rect(window.rect)
+                }
+            })
             .unwrap_or(Rect::new(0, 0, 0, 0));
-        let native_files = if active_app == DesktopApp::Files {
+        let pointer_local = self.pointer.and_then(|(px, py)| {
+            active_rect
+                .contains(px, py)
+                .then_some((px - active_rect.x, py - active_rect.y))
+        });
+        let browser_mode = if self.browser_phase == BrowserPhase::Error {
+            3
+        } else if self.browser_url == "aurora://start" {
+            1
+        } else if self.browser_phase == BrowserPhase::Loading && self.browser_html.is_none() {
+            2
+        } else {
+            0
+        };
+        let native_files = if self
+            .wm
+            .windows()
+            .iter()
+            .any(|window| window.app == DesktopApp::Files)
+        {
             let mut entries = self.os.vfs.list(&self.os.cwd).unwrap_or_default();
             entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then(a.name.cmp(&b.name)));
             entries
@@ -2411,6 +2572,7 @@ impl DesktopSession {
                 .files_preview
                 .as_ref()
                 .map(|(path, text)| (path.as_str(), text.as_str())),
+            files_selected: self.files_selected,
             relays: self.relays_enabled,
             uptime: self.os.uptime_secs(),
             ticks: self.os.sched.ticks,
@@ -2433,6 +2595,10 @@ impl DesktopSession {
             docs_path: doc_entry.map(|(_, path, _)| *path).unwrap_or("docs/"),
             docs_markdown: doc_entry.map(|(_, _, markdown)| *markdown).unwrap_or(""),
             scroll: self.scroll,
+            pointer: pointer_local,
+            browser_mode,
+            browser_error: self.browser_reason.as_deref().unwrap_or(""),
+            browser_url: &self.browser_url,
         };
         let status = DesktopStatus {
             uptime_seconds: self.os.uptime_secs(),
@@ -3823,6 +3989,70 @@ mod tests {
         assert_ne!(session.wm.focused_app(), top);
         session.key("Tab", None, false, true, false);
         assert_eq!(session.wm.focused_app(), top);
+    }
+
+    #[test]
+    fn files_click_and_arrow_keys_open_preview() {
+        let mut session = session();
+        assert!(click_icon(&mut session, DesktopApp::Files));
+        let mut fb = Framebuffer::new(1024, 768);
+        for _ in 0..30 {
+            session.render(&mut fb);
+        }
+        let rect = session.wm.focused().unwrap().rect;
+        let content = content_rect(rect);
+        let (sidebar, _) = crate::native_apps::files_layout(content.width);
+        let entries = session.os.vfs.list(&session.os.cwd).unwrap_or_default();
+        let direct = crate::native_apps::files_hit(
+            sidebar + 60,
+            66 + 20,
+            content.width,
+            &entries,
+            &session.os.cwd,
+            0,
+        );
+        assert_eq!(
+            direct.as_deref(),
+            Some("open/home/user/notes.txt"),
+            "row hit box matches the painted row"
+        );
+        session.pointer_down(content.x + sidebar + 60, content.y + 66 + 20);
+        session.pointer_up();
+        assert!(session.files_preview.is_some(), "row click opens preview");
+        let first = session.files_preview.as_ref().map(|p| p.0.clone());
+        session.key("ArrowDown", None, false, false, false);
+        let second = session.files_preview.as_ref().map(|p| p.0.clone());
+        assert!(second.is_some());
+        assert_ne!(first, second, "arrow moves the preview selection");
+        session.key("Backspace", None, false, false, false);
+        assert!(session.files_preview.is_none());
+    }
+
+    #[test]
+    fn files_list_scrolls_past_twelve_entries() {
+        let mut session = session();
+        for index in 0..17 {
+            let path = format!("/home/user/item-{index:02}.txt");
+            session.os.vfs.write(&path, b"x").expect("write file");
+        }
+        assert!(click_icon(&mut session, DesktopApp::Files));
+        let mut fb = Framebuffer::new(1024, 768);
+        for _ in 0..30 {
+            session.render(&mut fb);
+        }
+        assert!(session.wheel(1000), "long file list must scroll");
+        assert!(session.scroll > 0);
+        let max = session.scroll;
+        assert!(session.wheel(1000));
+        assert_eq!(session.scroll, max, "scroll clamps at the list end");
+        let rect = session.wm.focused().unwrap().rect;
+        let content = content_rect(rect);
+        let (sidebar, _) = crate::native_apps::files_layout(content.width);
+        // The last row is reachable at max scroll and opens its preview.
+        let last_y = 66 + 16 * 44 + 20 - session.scroll;
+        session.pointer_down(content.x + sidebar + 60, content.y + last_y);
+        session.pointer_up();
+        assert!(session.files_preview.is_some());
     }
 
     #[test]

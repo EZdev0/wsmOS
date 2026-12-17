@@ -374,7 +374,7 @@ impl DesktopRenderer {
 
     fn browser_button(rect: Rect, offset: i32) -> Rect {
         let bar = Self::browser_bar_rect(rect);
-        Rect::new(bar.x + 8 + offset, bar.y + 8, 28, 28)
+        Rect::new(bar.x + 8 + offset, bar.y + 6, 32, 32)
     }
 
     pub fn browser_back_rect(rect: Rect) -> Rect {
@@ -382,30 +382,30 @@ impl DesktopRenderer {
     }
 
     pub fn browser_forward_rect(rect: Rect) -> Rect {
-        Self::browser_button(rect, 34)
+        Self::browser_button(rect, 36)
     }
 
     pub fn browser_reload_rect(rect: Rect) -> Rect {
-        Self::browser_button(rect, 68)
+        Self::browser_button(rect, 72)
     }
 
     /// Hand the current address to the host's real browser. This is window
     /// chrome, not a page notice: the document stays exactly as rendered.
     pub fn browser_external_rect(rect: Rect) -> Rect {
         let bar = Self::browser_bar_rect(rect);
-        Rect::new(bar.right() - 90, bar.y + 7, 30, 30)
+        Rect::new(bar.right() - 90, bar.y + 6, 32, 32)
     }
 
     pub fn browser_go_rect(rect: Rect) -> Rect {
         let bar = Self::browser_bar_rect(rect);
-        Rect::new(bar.right() - 54, bar.y + 7, 44, 30)
+        Rect::new(bar.right() - 54, bar.y + 6, 44, 32)
     }
 
     pub fn browser_address_rect(rect: Rect) -> Rect {
         let bar = Self::browser_bar_rect(rect);
-        let left = bar.x + 104;
+        let left = bar.x + 118;
         let right = Self::browser_external_rect(rect).x - 6;
-        Rect::new(left, bar.y + 7, (right - left).max(40), 30)
+        Rect::new(left, bar.y + 6, (right - left).max(40), 32)
     }
     pub const DOCK_BOTTOM: i32 = 16;
 
@@ -1226,7 +1226,22 @@ impl DesktopRenderer {
             COLOR_CREAM,
         );
         if window.app == DesktopApp::Browser {
-            if let Some(page) = window.content {
+            let native_view = native.map(|data| AppData {
+                app: DesktopApp::Browser,
+                rect: content,
+                focused,
+                scroll: window.scroll,
+                pointer: if data.app == DesktopApp::Browser {
+                    data.pointer
+                } else {
+                    None
+                },
+                ..*data
+            });
+            if let Some(view) = native_view.filter(|view| view.browser_mode != 0) {
+                // Start, loading, and error surfaces are native Rust graphics.
+                native_apps::paint(target, &view);
+            } else if let Some(page) = window.content {
                 page.paint_clipped(
                     target,
                     window.scroll,
@@ -1238,8 +1253,23 @@ impl DesktopRenderer {
             } else {
                 paint_app_card(target, &content, window.app, accent);
             }
-        } else if let Some(data) = native.filter(|data| data.app == window.app) {
-            native_apps::paint(target, data);
+        } else if let Some(data) = native {
+            // Every native app paints its own Rust surface whether focused or
+            // not; only focus ring, shadow, and pointer hover differ.
+            let view = AppData {
+                app: window.app,
+                rect: content,
+                focused,
+                scroll: window.scroll,
+                pointer: if data.app == window.app && focused {
+                    data.pointer
+                } else {
+                    None
+                },
+                browser_mode: 0,
+                ..*data
+            };
+            native_apps::paint(target, &view);
         } else if let Some(page) = window.content {
             // Kernel and fallback hosts pass a focus-local page instead of
             // live native data; keep their document view interactive.
@@ -1309,11 +1339,15 @@ impl DesktopRenderer {
         target.blend_rect(bar.x, bar.bottom() - 1, bar.width, 1, 0x1b241e, 20);
 
         let buttons = [
-            (Self::browser_back_rect(rect), "<", chrome.back),
-            (Self::browser_forward_rect(rect), ">", chrome.forward),
-            (Self::browser_reload_rect(rect), "R", true),
+            (Self::browser_back_rect(rect), ui::Icon::Back, chrome.back),
+            (
+                Self::browser_forward_rect(rect),
+                ui::Icon::Forward,
+                chrome.forward,
+            ),
+            (Self::browser_reload_rect(rect), ui::Icon::Reload, true),
         ];
-        for (button, glyph, enabled) in buttons {
+        for (button, icon, enabled) in buttons {
             fill_round(
                 target,
                 button.x,
@@ -1321,18 +1355,27 @@ impl DesktopRenderer {
                 button.width,
                 button.height,
                 9,
-                0xeef0e8,
+                0xffffff,
                 255,
             );
-            ui_text::draw_centered(
+            stroke_round(
                 target,
-                body(),
                 button.x,
+                button.y,
                 button.width,
-                button.y + 19,
-                glyph,
+                button.height,
+                9,
+                0xd7dccf,
+                220,
+            );
+            ui::icon(
+                target,
+                icon,
+                button.x + 8,
+                button.y + 8,
+                16,
                 if enabled { COLOR_INK } else { 0xa9afa6 },
-                255,
+                if enabled { 235 } else { 140 },
             );
         }
 
@@ -1344,21 +1387,28 @@ impl DesktopRenderer {
             external.width,
             external.height,
             9,
-            0xeef0e8,
+            0xffffff,
             255,
         );
-        for step in 0..9 {
-            target.blend_rect(
-                external.x + 10 + step,
-                external.y + 20 - step,
-                1,
-                1,
-                COLOR_INK,
-                200,
-            );
-        }
-        target.blend_rect(external.x + 12, external.y + 11, 6, 1, COLOR_INK, 200);
-        target.blend_rect(external.x + 18, external.y + 11, 1, 6, COLOR_INK, 200);
+        stroke_round(
+            target,
+            external.x,
+            external.y,
+            external.width,
+            external.height,
+            9,
+            0xd7dccf,
+            220,
+        );
+        ui::icon(
+            target,
+            ui::Icon::External,
+            external.x + 8,
+            external.y + 8,
+            16,
+            COLOR_INK,
+            225,
+        );
 
         let field = Self::browser_address_rect(rect);
         fill_round(
@@ -1367,7 +1417,7 @@ impl DesktopRenderer {
             field.y,
             field.width,
             field.height,
-            10,
+            15,
             0xffffff,
             255,
         );
@@ -1384,9 +1434,35 @@ impl DesktopRenderer {
             field.y,
             field.width,
             field.height,
-            10,
+            15,
             border,
-            if chrome.focus { 220 } else { 255 },
+            if chrome.focus { 230 } else { 255 },
+        );
+        if chrome.focus {
+            stroke_round(
+                target,
+                field.x - 1,
+                field.y - 1,
+                field.width + 2,
+                field.height + 2,
+                16,
+                accent,
+                70,
+            );
+        }
+        let secure = chrome.url.starts_with("https://");
+        ui::icon(
+            target,
+            if secure {
+                ui::Icon::Lock
+            } else {
+                ui::Icon::Globe
+            },
+            field.x + 10,
+            field.y + 9,
+            14,
+            if secure { 0x2f6b4f } else { COLOR_DIM },
+            235,
         );
         let placeholder = chrome.url.is_empty();
         let text = if placeholder {
@@ -1394,7 +1470,10 @@ impl DesktopRenderer {
         } else {
             chrome.url
         };
-        let clipped = clip_face(doc_small(), text, field.width - 16);
+        let text_x = field.x + 30;
+        let text_w = (field.width - 38).max(20);
+        let _ = field.height;
+        let clipped = clip_face(doc_small(), text, text_w);
         if chrome.focus && chrome.selection_end > chrome.selection_start && !placeholder {
             let chars: Vec<char> = clipped.chars().collect();
             let start = chrome.selection_start.min(chars.len());
@@ -1402,16 +1481,16 @@ impl DesktopRenderer {
             if end > start {
                 let prefix: String = chars[..start].iter().collect();
                 let middle: String = chars[start..end].iter().collect();
-                let x = field.x + 8 + ui_text::width(doc_small(), &prefix);
+                let x = text_x + ui_text::width(doc_small(), &prefix);
                 let width = ui_text::width(doc_small(), &middle).max(1);
-                target.fill_rect(x, field.y + 7, width.min(field.width - 16), 16, 0xbfe0f4);
+                target.fill_rect(x, field.y + 7, width.min(text_w), 16, 0xbfe0f4);
             }
         }
         ui_text::draw(
             target,
             doc_small(),
-            field.x + 8,
-            field.y + 20,
+            text_x,
+            field.y + 21,
             &clipped,
             if placeholder { COLOR_DIM } else { COLOR_INK },
             255,
@@ -1419,18 +1498,18 @@ impl DesktopRenderer {
         if chrome.caret && chrome.focus {
             let chars: Vec<char> = clipped.chars().collect();
             let upto: String = chars[..chrome.caret_pos.min(chars.len())].iter().collect();
-            let caret_x = field.x + 8 + ui_text::width(doc_small(), &upto);
-            target.fill_rect(caret_x, field.y + 8, 1, 14, accent);
+            let caret_x = text_x + ui_text::width(doc_small(), &upto);
+            target.fill_rect(caret_x, field.y + 9, 1, 14, accent);
         }
 
         let go = Self::browser_go_rect(rect);
-        fill_round(target, go.x, go.y, go.width, go.height, 9, accent, 255);
+        fill_round(target, go.x, go.y, go.width, go.height, 10, accent, 255);
         ui_text::draw_centered(
             target,
             body(),
             go.x,
             go.width,
-            go.y + 19,
+            go.y + 21,
             "Go",
             COLOR_INK,
             255,
@@ -1439,7 +1518,13 @@ impl DesktopRenderer {
         if chrome.loading {
             let progress = chrome.progress.min(100) as i32;
             let width = (field.width * progress / 100).max(2);
-            target.fill_rect(field.x, field.bottom() - 2, width, 2, accent);
+            target.fill_rect(
+                field.x + 12,
+                field.bottom() - 2,
+                width.min(field.width - 24),
+                2,
+                accent,
+            );
         }
         if focused {
             target.blend_rect(bar.x, bar.y, bar.width, 1, 0xffffff, 14);
@@ -1908,21 +1993,23 @@ impl DesktopRenderer {
         }
 
         let narrow = panel.width < 560;
-        let footer_y = panel.bottom() - if narrow { 27 } else { 17 };
+        let footer_y = panel.bottom() - if narrow { 32 } else { 17 };
         let counts = format!(
             "{} PROCESSES   {} NODES",
             session.status.process_count, session.status.vfs_entries
         );
-        ui_text::draw_tracked(
-            target,
-            small(),
-            panel.x + 22,
-            footer_y,
-            &counts,
-            COLOR_DIM,
-            200,
-            1,
-        );
+        if !narrow {
+            ui_text::draw_tracked(
+                target,
+                small(),
+                panel.x + 22,
+                footer_y,
+                &counts,
+                COLOR_DIM,
+                200,
+                1,
+            );
+        }
         let axiom = "AURORA / 1.0";
         ui_text::draw(
             target,
@@ -1942,8 +2029,8 @@ impl DesktopRenderer {
             ui_text::draw_tracked(
                 target,
                 small(),
-                panel.x + 22,
-                footer_y + 14,
+                panel.x + 26,
+                footer_y,
                 help,
                 COLOR_DIM,
                 190,

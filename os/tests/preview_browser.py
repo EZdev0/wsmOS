@@ -431,12 +431,14 @@ def app_main_action(page, short: str, action: str, check) -> None:
         before = status(page)["theme"]
         changed = False
         window = app_window(status(page), short)
-        for offset in (58, 84, 110, 136, 162, 188):
-            page.mouse.click(window["x"] + 46, window["y"] + 38 + offset)
-            page.wait_for_timeout(160)
-            if status(page)["theme"] != before:
-                changed = True
-                break
+        # Click the cyan accent chip using the native card layout.
+        pad = 16 if window["w"] < 480 else 26
+        chip_w = max(36, (window["w"] - 2 - pad * 2 - 28 - 24) // 4)
+        chip_x = window["x"] + 1 + pad + 14 + (chip_w + 8) + chip_w // 2
+        chip_y = window["y"] + 38 + 96 + 42 + 26
+        page.mouse.click(chip_x, chip_y)
+        page.wait_for_timeout(160)
+        changed = status(page)["theme"] != before
         check("the Settings main action changes the accent", changed, status(page)["theme"])
     elif action == "calc":
         page.keyboard.type("12+30")

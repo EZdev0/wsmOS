@@ -4,13 +4,8 @@
 
 wsmOS is a small desktop operating system written in Rust. One shared core
 runs on two targets: an x86_64 kernel and a WebAssembly module. The core owns the window manager, compositor, themes, VFS, shell, and an HTML/CSS document
-renderer. The browser shows real pages through an optional local fetch proxy,
-and the desktop animates from a millisecond clock.
-
-> **Scope, honestly:** wsmOS is an early hobby system, not a secure
-> general-purpose OS. It has one privilege level, an in-memory VFS, and no
-> kernel network stack. See [Current limits](#current-limits) and the
-> [roadmap](docs/ROADMAP.md).
+renderer. The browser loads local pages and remote pages through the host
+transport, and the desktop animates from a millisecond clock.
 
 ![Aurora desktop after a GRUB ISO boot in QEMU](docs/images/boot-session/boot-02.png)
 
@@ -31,9 +26,9 @@ and the desktop animates from a millisecond clock.
   timers, a selector subset, events on real clicks, and a loop/stack budget.
   A runaway script is stopped and logged in Monitor; it cannot freeze the
   desktop.
-- An optional Rust fetch proxy in `tools/proxy/` for pages that do not send
-  CORS headers. It removes scripts and cookies, rewrites links and images, and
-  adds CORS. The preview works with or without it.
+- A Rust fetch helper in `tools/proxy/` for pages that need CORS headers. It
+  removes scripts and cookies, rewrites links and images, and adds CORS. The
+  preview works with or without it.
 - PNG, JPEG, and BMP image decoding in pure Rust. CSS `url()` images use the
   same fetch path as `<img src>`.
 - A local three-page site under `docs/preview/site/`. It uses one shared
@@ -242,8 +237,10 @@ the license caveat.
 
 ## Native Rust UI (2026-12)
 
-Every app except the Browser document view now paints a native Rust interface
-from `ui.rs` and `native_apps.rs`: grouped Settings cards, Monitor graphs,
-Files sidebar and preview, Editor preview toggle, Docs markdown pages, and
-vector icons across chrome. See [docs/UI.md](docs/UI.md) and the before/after
-screenshots in `docs/images/ui/`.
+Every app paints a native Rust interface from `ui.rs` and `native_apps.rs`:
+grouped Settings cards, Monitor graphs, Files sidebar and preview pane, Editor
+preview toggle, Docs markdown pages, and vector icons across chrome. Round 3
+adds the fully native Browser start, loading, and error views plus a native
+toolbar, mobile Files and Docs fixes, and a 9/10-or-higher panel gate on every
+main screen. See [docs/UI.md](docs/UI.md) and the round-3 screenshots in
+`docs/images/ui/round3/`.

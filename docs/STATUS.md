@@ -167,6 +167,18 @@ not a JavaScript desktop and does not run the kernel.
 All non-Browser apps now paint native Rust interfaces with vector icons,
 glass, cards, graphs, markdown pages, and real hit testing. The launcher has
 keyboard selection, windows maximize on titlebar double-click, and the Docs
-app embeds this UI guide. Remaining gaps: unfocused windows show the native
-card instead of live app state, wallpaper layers are not cached yet, and the
-Browser start page still uses the document engine.
+app embeds this UI guide.
+
+## UI round 3 (2026-12-17)
+
+The Browser start, loading, and error views now paint fully in Rust with a
+native toolbar, address pill, site cards, and reflowing error buttons. Real
+loaded pages keep the document engine and native chrome. Files has a
+scrollable list, a preview pane that fills the space under the list, a compact
+mobile storage card, and working row-click and keyboard previews. Docs library,
+markdown cards, blockquotes, code blocks, and scroll caps are native on desktop
+and phone. Settings chips stay inside mobile cards, Monitor values wrap, Render
+Lab fits on phones, and the unfocused window surface stays native. All four
+round-3 panel roles score 9/10 or higher; budget details and the score table
+are in [docs/UI.md](UI.md). WASM is 9,357,242 bytes, peak memory is 44,367,872
+bytes, and the slowest frame is 27.5 ms with 0 slow frames on the clean run.

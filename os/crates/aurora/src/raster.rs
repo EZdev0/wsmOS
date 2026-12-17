@@ -54,6 +54,14 @@ impl Framebuffer {
         self.clip = [x0, y0, x1.max(x0), y1.max(y0)];
     }
 
+    pub fn clip_rect(&self) -> [i32; 4] {
+        self.clip
+    }
+
+    pub fn restore_clip(&mut self, clip: [i32; 4]) {
+        self.clip = clip;
+    }
+
     pub fn reset_clip(&mut self) {
         self.clip = [0, 0, self.width, self.height];
     }

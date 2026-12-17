@@ -609,3 +609,36 @@ initializer lacked the new `native` field; the kernel now passes `native: None`.
 native data painted the static app card even when a focus-local page was
 present. The compositor now paints `window.content` in that case; the ELF
 boot suite passed 48 checks locally.
+
+## Round 3 UI fixes (2026-12-17)
+
+- **Files row click never opened a preview.** Rows produced
+  `open/home/user/name`, and `action("open/")` stripped the leading slash with
+  the prefix, so the VFS read missed. The target path now gets a leading slash
+  when missing; a regression test covers click, arrow keys, and Backspace.
+- **Global Escape blurred Docs before its own handler.** Escape now returns a
+  Docs page to the library first, and Enter opens the first manual from the
+  library. Files arrow keys move selection and preview.
+- **Unfocused native windows fell back to legacy text pages.** `AppData` is now
+  `Copy`, and the compositor builds a per-window view so every native window
+  paints its own Rust surface while focused; the kernel `native == None` path
+  keeps painting its focus-local page.
+- **Files lists past twelve rows were unreachable.** The twelve-row cap is gone.
+  Files `max_scroll` now returns total content height once (the previous
+  version subtracted height twice), paint scrolls with `-scroll`, fixed UP and
+  sidebar hit boxes subtract scroll, and lists over twelve rows scroll and
+  clamp at the end.
+- **Empty VFS stacked two cards.** The preview pane now starts below the 96 px
+  empty-state card when the folder has no entries.
+- **Mobile clipping.** Browser error buttons stack below 340 px; browser buttons
+  are 32 px and the address pill has a gap; Settings chips and labels stay
+  inside the card; Monitor wraps the allocator value and fades the bottom edge;
+  launcher footer sits inside the phone panel; Docs skips cards hidden above
+  the footer.
+- **Docs footer was clipped by the nested clip.** `Framebuffer` gained
+  `clip_rect` and `restore_clip`, and the Docs footer now paints outside the
+  markdown clip with a solid strip.
+- **`preview_browser.py` Settings click used stale chip coordinates.** The test
+  now computes the cyan chip from the current native card geometry. One earlier
+  clean run showed a 103 ms frame spike on the shared VM; the final clean run
+  had a slowest frame of 27.5 ms and 0 slow frames.

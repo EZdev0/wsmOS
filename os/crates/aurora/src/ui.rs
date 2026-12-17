@@ -587,6 +587,7 @@ pub enum Icon {
     Memory,
     Process,
     Bell,
+    Lock,
 }
 
 /// Crisp 1.6 px lucide-style vector icons scaled to a square box. The geometry
@@ -845,9 +846,9 @@ pub fn icon(
             seg(target, 16, 12, 9, 19);
         }
         Icon::Reload => {
-            stroke_circle(target, px(12), py(12), unit(8).max(3), color, alpha);
-            seg(target, 18, 5, 18, 10);
-            seg(target, 18, 10, 13, 10);
+            stroke_circle(target, px(12), py(12), unit(9).max(4), color, alpha);
+            seg(target, 18, 4, 18, 10);
+            seg(target, 18, 10, 12, 10);
         }
         Icon::External => {
             seg(target, 10, 4, 20, 4);
@@ -887,6 +888,17 @@ pub fn icon(
             seg(target, 11, 6, 16, 10);
             seg(target, 16, 10, 16, 17);
             fill_circle(target, px(12), py(20), unit(1).max(1), color, alpha);
+        }
+        Icon::Lock => {
+            seg(target, 6, 11, 18, 11);
+            seg(target, 18, 11, 18, 20);
+            seg(target, 18, 20, 6, 20);
+            seg(target, 6, 20, 6, 11);
+            seg(target, 8, 11, 8, 7);
+            seg(target, 8, 7, 12, 4);
+            seg(target, 12, 4, 16, 7);
+            seg(target, 16, 7, 16, 11);
+            fill_circle(target, px(12), py(15), unit(1).max(1), color, alpha);
         }
     }
 }

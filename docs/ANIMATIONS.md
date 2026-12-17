@@ -90,3 +90,13 @@ ghost lifetime, the toast timeline, and the reduced-motion path.
 
 The animation constants live in `os/crates/aurora/src/desktop_session.rs`. The
 paint code lives in `os/crates/aurora/src/desktop.rs`.
+
+
+## Native UI motion (2026-12)
+
+`ui.rs` adds cubic and quartic ease-out, overshoot, and staggered reveal
+helpers. Boot, launcher, windows, and toasts keep the millisecond clock so
+motion is frame-rate independent. Reduced motion snaps transitions and stops
+wallpaper drift. The Field wallpaper draws drifting particles and faint
+connective lines; the soft glow uses 28 stacked low-alpha discs to avoid
+banding without a per-pixel blur.

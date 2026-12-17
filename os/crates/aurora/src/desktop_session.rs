@@ -79,6 +79,13 @@ impl Calculator {
                 }
             }
             '=' => self.apply_pending(),
+            '%' => {
+                self.apply_pending();
+                if !self.error {
+                    self.value /= 100;
+                    self.entry.clear();
+                }
+            }
             'c' | 'C' => self.clear(),
             _ => {}
         }
@@ -192,8 +199,11 @@ pub struct DesktopSession {
     pub clock: String,
     pub launcher: bool,
     query: String,
+    launcher_selected: usize,
     editor: String,
+    editor_preview: bool,
     editor_status: String,
+    last_title_click: Option<(u32, u32)>,
     calc: Calculator,
     browser_url: String,
     /// URL of the document that is actually on screen. It differs from
@@ -289,8 +299,11 @@ impl DesktopSession {
             clock: String::from("--:--"),
             launcher: false,
             query: String::new(),
+            launcher_selected: 0,
             editor,
+            editor_preview: false,
             editor_status: String::new(),
+            last_title_click: None,
             calc: Calculator::default(),
             browser_url: String::from("aurora://start"),
             browser_document_url: String::from("aurora://start"),
@@ -567,6 +580,7 @@ impl DesktopSession {
         }
         self.hover = None;
         self.menu_hover = None;
+        self.launcher_selected = 0;
         self.dirty = true;
     }
 
@@ -1468,6 +1482,15 @@ impl DesktopSession {
                 return true;
             }
             if DesktopRenderer::title_rect(rect).contains(x, y) {
+                let now = self.clock_ms();
+                let double = matches!(self.last_title_click, Some((last_id, at)) if last_id == id && now.saturating_sub(at) <= 350);
+                self.last_title_click = Some((id, now));
+                if double {
+                    self.toggle_maximize(id);
+                    self.scroll = 0;
+                    self.drag = None;
+                    return true;
+                }
                 self.drag = Some(Drag {
                     id,
                     mode: DragMode::Move,
@@ -1566,6 +1589,9 @@ impl DesktopSession {
                 return false;
             }
             self.menu_hover = hover;
+            if let Some(index) = hover {
+                self.launcher_selected = index;
+            }
             self.dirty = true;
             return true;
         }
@@ -1651,13 +1677,51 @@ impl DesktopSession {
         let Some(window) = self.wm.focused() else {
             return 0;
         };
-        let Some(page) = self.pages[app_slot(window.app)].as_ref() else {
-            return 0;
-        };
         let content = if window.app == DesktopApp::Browser {
             DesktopRenderer::browser_content_rect(window.rect)
         } else {
             content_rect(window.rect)
+        };
+        // Native Rust layouts own their content height; these estimates match
+        // the layout constants in `native_apps.rs` so scroll reveals every card.
+        let native_height = match window.app {
+            DesktopApp::Overview => 670,
+            DesktopApp::Settings => 470,
+            DesktopApp::Monitor => {
+                let cols = if content.width < 540 { 2 } else { 4 };
+                let rows = (4 + cols - 1) / cols;
+                46 + rows * 114 + 98 + 64 + 46 + 8 * 24 + 10 + 140
+            }
+            DesktopApp::Docs => match self.docs_page {
+                Some(index) => {
+                    let markdown = DOC_FILES
+                        .get(index)
+                        .map(|(_, _, markdown)| *markdown)
+                        .unwrap_or("");
+                    let width = content.width.max(120) as usize;
+                    let chars_per_line = ((width.saturating_sub(60)) / 7).max(20);
+                    let wrapped = markdown.chars().count() / (chars_per_line * 3 / 4).max(16)
+                        + markdown.lines().count();
+                    180 + wrapped as i32 * 21
+                }
+                None => {
+                    let cols = if content.width > 700 { 2 } else { 1 };
+                    let rows = (DOC_FILES.len() as i32 + cols - 1) / cols;
+                    96 + rows * 62 + 30
+                }
+            },
+            DesktopApp::Editor if self.editor_preview => 400,
+            DesktopApp::Files
+            | DesktopApp::Editor
+            | DesktopApp::Calculator
+            | DesktopApp::Terminal => content.height,
+            _ => 0,
+        };
+        if native_height > 0 && window.app != DesktopApp::Browser {
+            return (native_height - content.height).max(0);
+        }
+        let Some(page) = self.pages[app_slot(window.app)].as_ref() else {
+            return 0;
         };
         (page.content_height() - content.height).max(0)
     }
@@ -1706,7 +1770,51 @@ impl DesktopSession {
             }
         }
         let page = self.pages[app_slot(app)].as_ref();
-        let href = page.and_then(|page| page.hit_test(local_x, local_y));
+        // Native Rust app controls route first; the page stays as a fallback
+        // for anything the native layout does not own.
+        let native_hit = if let Some(window) = self.wm.focused() {
+            let content = content_rect(window.rect);
+            let nx = local_x;
+            // `local_y` already includes the scroll offset; native layouts
+            // paint their content at `y - scroll`, so hit tests use the same
+            // content-space coordinate directly.
+            let ny = local_y;
+            match app {
+                DesktopApp::Settings => {
+                    crate::native_apps::settings_hit(nx, ny, content.width, content.height)
+                        .map(|action| format!("file:action/{}", action))
+                }
+                DesktopApp::Calculator => {
+                    crate::native_apps::calc_hit(nx, ny, content.width, content.height)
+                        .map(|key| format!("file:action/calc/{}", key))
+                }
+                DesktopApp::Files => {
+                    let entries = self.os.vfs.list(&self.os.cwd).unwrap_or_default();
+                    crate::native_apps::files_hit(nx, ny, content.width, &entries, &self.os.cwd)
+                        .map(|action| format!("file:action/{}", action))
+                }
+                DesktopApp::Docs => crate::native_apps::docs_hit(
+                    nx,
+                    ny,
+                    content.width,
+                    content.height,
+                    DOC_FILES.len(),
+                    self.docs_page.is_some(),
+                    self.docs_page.unwrap_or(0),
+                    self.scroll,
+                ),
+                DesktopApp::Editor => {
+                    crate::native_apps::editor_hit(nx, ny, content.width, content.height)
+                        .map(|action| format!("file:action/{}", action))
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        // Native controls own the visible layout; the hidden page is only a
+        // fallback for areas the native painter does not cover.
+        let href = native_hit.or_else(|| page.and_then(|page| page.hit_test(local_x, local_y)));
         let Some(href) = href else {
             return;
         };
@@ -1764,6 +1872,38 @@ impl DesktopSession {
     }
 
     fn action(&mut self, action: &str) {
+        if action == "home" {
+            self.os.cwd = String::from("/home/user");
+            if !self.os.vfs.is_dir(&self.os.cwd) {
+                let _ = self.os.vfs.mkdir_p(&self.os.cwd);
+            }
+            self.files_preview = None;
+            self.dirty = true;
+            return;
+        }
+        if action == "root" {
+            self.os.cwd = String::from("/");
+            self.files_preview = None;
+            self.dirty = true;
+            return;
+        }
+        if action == "editor/preview" {
+            self.editor_preview = !self.editor_preview;
+            self.dirty = true;
+            return;
+        }
+        if action == "editor/save" {
+            if self
+                .os
+                .vfs
+                .write(EDITOR_PATH, self.editor.as_bytes())
+                .is_ok()
+            {
+                self.editor_status = String::from("SAVED TO VFS");
+            }
+            self.dirty = true;
+            return;
+        }
         if action == "up" {
             let parent = parent_path(&self.os.cwd);
             if self.os.vfs.is_dir(&parent) {
@@ -1810,10 +1950,11 @@ impl DesktopSession {
             return;
         }
         if let Some(key) = action.strip_prefix("calc/") {
-            if let Some(c) = key.chars().next() {
-                self.calc.press(c);
-                if key == "back" {
-                    self.calc.backspace();
+            if key == "back" {
+                self.calc.backspace();
+            } else {
+                for c in key.chars() {
+                    self.calc.press(c);
                 }
             }
             self.dirty = true;
@@ -1947,7 +2088,7 @@ impl DesktopSession {
                         self.os.theme.set("amber");
                     }
                     "4" => {
-                        self.os.theme.set("pink");
+                        self.os.theme.set("violet");
                     }
                     "w" => {
                         let next = match self.os.theme.wallpaper {
@@ -1984,14 +2125,40 @@ impl DesktopSession {
     }
 
     fn launcher_key(&mut self, key_name: &str, ch: Option<char>, _ctrl: bool) -> bool {
+        let results = apps::launch_filter(&self.query);
+        let last = results.len().saturating_sub(1);
         match key_name {
             "Escape" => {
                 self.set_launcher(false);
                 self.query.clear();
             }
+            "ArrowDown" => {
+                self.menu_hover = None;
+                if !results.is_empty() {
+                    self.launcher_selected = if self.launcher_selected >= last {
+                        0
+                    } else {
+                        self.launcher_selected + 1
+                    };
+                }
+            }
+            "ArrowUp" => {
+                self.menu_hover = None;
+                if !results.is_empty() {
+                    self.launcher_selected = self.launcher_selected.saturating_sub(1);
+                }
+            }
+            "Home" => {
+                self.menu_hover = None;
+                self.launcher_selected = 0;
+            }
+            "End" => {
+                self.menu_hover = None;
+                self.launcher_selected = last;
+            }
             "Enter" => {
-                let results = apps::launch_filter(&self.query);
-                if let Some(app) = results.first().copied() {
+                let index = self.menu_hover.unwrap_or(self.launcher_selected).min(last);
+                if let Some(app) = results.get(index).copied() {
                     self.set_launcher(false);
                     self.query.clear();
                     self.open(app);
@@ -1999,9 +2166,15 @@ impl DesktopSession {
             }
             "Backspace" => {
                 self.query.pop();
+                self.launcher_selected = 0;
+                self.menu_hover = None;
             }
             _ => match ch {
-                Some(c) if !c.is_control() => self.query.push(c),
+                Some(c) if !c.is_control() => {
+                    self.query.push(c);
+                    self.launcher_selected = 0;
+                    self.menu_hover = None;
+                }
                 _ => return false,
             },
         }
@@ -2200,6 +2373,67 @@ impl DesktopSession {
         } else {
             None
         };
+        let active_app = self.wm.focused_app().unwrap_or(DesktopApp::Overview);
+        let active_rect = self
+            .wm
+            .focused()
+            .map(|window| content_rect(window.rect))
+            .unwrap_or(Rect::new(0, 0, 0, 0));
+        let native_files = if active_app == DesktopApp::Files {
+            let mut entries = self.os.vfs.list(&self.os.cwd).unwrap_or_default();
+            entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then(a.name.cmp(&b.name)));
+            entries
+        } else {
+            Vec::new()
+        };
+        let native_prompt = self.os.prompt();
+        let native_calc_display = self.calc.display();
+        let doc_entry = self.docs_page.and_then(|index| DOC_FILES.get(index));
+        let native = crate::native_apps::AppData {
+            app: active_app,
+            rect: active_rect,
+            theme: self.os.theme,
+            clock: &self.clock,
+            time_ms: self.now_ms,
+            focused: true,
+            terminal_prompt: &native_prompt,
+            terminal_input: self.terminal.input(),
+            terminal_caret: self.terminal_caret,
+            terminal_lines: self.terminal.lines(),
+            editor: &self.editor,
+            editor_status: &self.editor_status,
+            editor_preview: self.editor_preview,
+            editor_path: EDITOR_PATH,
+            calc_display: &native_calc_display,
+            cwd: &self.os.cwd,
+            files: &native_files,
+            files_preview: self
+                .files_preview
+                .as_ref()
+                .map(|(path, text)| (path.as_str(), text.as_str())),
+            relays: self.relays_enabled,
+            uptime: self.os.uptime_secs(),
+            ticks: self.os.sched.ticks,
+            context_switches: self.os.sched.context_switches,
+            mem_used_kib: self.os.frames.used_frames() as u64 * 4,
+            mem_total_kib: self.os.frames.total() as u64 * 4,
+            vfs_entries: self.os.vfs.count(),
+            vfs_bytes: self.os.vfs.total_bytes(),
+            windows: self.wm.count(),
+            focus_name: self
+                .wm
+                .focused_app()
+                .map(|app| apps::entry(app).name)
+                .unwrap_or("Desktop"),
+            procs: &self.os.sched.procs,
+            log: &self.browser_log,
+            docs_index: self.docs_page,
+            docs_count: DOC_FILES.len(),
+            docs_title: doc_entry.map(|(title, _, _)| *title).unwrap_or("Documents"),
+            docs_path: doc_entry.map(|(_, path, _)| *path).unwrap_or("docs/"),
+            docs_markdown: doc_entry.map(|(_, _, markdown)| *markdown).unwrap_or(""),
+            scroll: self.scroll,
+        };
         let status = DesktopStatus {
             uptime_seconds: self.os.uptime_secs(),
             allocator_used_kib: self.os.frames.used_frames() as u64 * 4,
@@ -2232,6 +2466,7 @@ impl DesktopSession {
                     hover: self.hover,
                     hover_progress: self.hover_progress(),
                     menu_hover: self.menu_hover,
+                    menu_selected: self.launcher_selected,
                     ready: self.ready,
                     time_ms: self.boot_elapsed(),
                 },
@@ -2240,6 +2475,7 @@ impl DesktopSession {
                 } else {
                     None
                 },
+                native: Some(native),
             },
         );
         // Keep the last settled desktop frame ready for the next launcher
@@ -2272,7 +2508,10 @@ impl DesktopSession {
                 if cached && self.browser_built_rev == self.browser_rev {
                     continue;
                 }
-            } else if !self.dirty && cached {
+            } else if cached {
+                // Native app layouts paint from live session state, so their
+                // legacy fallback page only needs one layout. Rebuilding it on
+                // every dirty animation tick wasted frame time.
                 continue;
             }
             let (url, html) = self.app_page(app);
@@ -2735,7 +2974,7 @@ fn fit_rect(rect: Rect, bounds: Rect) -> Rect {
 /// The user manual is the repository's real Markdown, compiled into the
 /// module. The Documents app renders it with a small Markdown reader, so the
 /// desktop and the repository cannot drift apart.
-const DOC_FILES: [(&str, &str, &str); 9] = [
+const DOC_FILES: [(&str, &str, &str); 10] = [
     (
         "Read me",
         "README.md",
@@ -2780,6 +3019,11 @@ const DOC_FILES: [(&str, &str, &str); 9] = [
         "Network",
         "docs/NETWORK.md",
         include_str!("../../../../docs/NETWORK.md"),
+    ),
+    (
+        "Interface",
+        "docs/UI.md",
+        include_str!("../../../../docs/UI.md"),
     ),
 ];
 
@@ -3430,6 +3674,7 @@ mod tests {
         }
     }
 
+    #[allow(dead_code)]
     fn find_link(session: &DesktopSession, needle: &str) -> Option<(i32, i32)> {
         let window = session.wm.focused()?;
         let content = content_rect(window.rect);
@@ -3586,24 +3831,66 @@ mod tests {
         assert!(click_icon(&mut session, DesktopApp::Settings));
         let mut fb = Framebuffer::new(1200, 800);
         session.render(&mut fb);
-        let (x, y) = find_link(&session, "accent/cyan").expect("cyan row");
-        session.pointer_down(x, y);
+        let content = content_rect(session.wm.focused().unwrap().rect);
+        let pad = if content.width < 480 { 16 } else { 26 };
+        let chip_w = ((content.width - pad * 2 - 30) / 4).max(38);
+        let cyan_x = content.x + pad + 14 + (chip_w + 8) + chip_w / 2;
+        let cyan_y = content.y + 96 + 22 + 26;
+        session.pointer_down(cyan_x, cyan_y);
         assert_eq!(session.os.theme.accent, Accent::Cyan);
 
         session.key("k", None, true, false, false);
         type_text(&mut session, "calculator");
         session.key("Enter", None, false, false, false);
         session.render(&mut fb);
-        let (x, y) = find_link(&session, "calc/7").expect("seven key");
+        let content = content_rect(session.wm.focused().unwrap().rect);
+        let pad = if content.width < 360 { 14 } else { 22 };
+        let gap = 8;
+        let key_w = (content.width - pad * 2 - gap * 3) / 4;
+        let grid_h = (content.height - 92 - 16).max(100);
+        let key_h = (grid_h - gap * 4) / 5;
+        let key = |row: i32, col: i32| -> (i32, i32) {
+            (
+                content.x + pad + col * (key_w + gap) + key_w / 2,
+                content.y + 92 + row * (key_h + gap) + key_h / 2,
+            )
+        };
+        let (x, y) = key(1, 0);
         session.pointer_down(x, y);
         session.render(&mut fb);
-        let (x, y) = find_link(&session, "calc/+").expect("plus key");
+        let (x, y) = key(3, 3);
         session.pointer_down(x, y);
         session.render(&mut fb);
-        let (x, y) = find_link(&session, "calc/5").expect("five key");
+        let (x, y) = key(2, 1);
         session.pointer_down(x, y);
         session.key("Enter", None, false, false, false);
         assert_eq!(session.calc.value, 12);
+    }
+
+    #[test]
+    fn launcher_arrow_keys_select_and_enter_opens_the_selection() {
+        let mut session = session();
+        let results = apps::launch_filter("e");
+        assert!(results.len() >= 2, "need two matches for this test");
+        session.key("k", None, true, false, false);
+        type_text(&mut session, "e");
+        session.key("ArrowDown", None, false, false, false);
+        session.key("Enter", None, false, false, false);
+        assert_eq!(session.wm.focused_app(), Some(results[1]));
+    }
+
+    #[test]
+    fn double_clicking_a_titlebar_maximizes_the_window() {
+        let mut session = session();
+        assert!(click_icon(&mut session, DesktopApp::Terminal));
+        let window = session.wm.focused().unwrap().rect;
+        let title_x = window.x + window.width / 2;
+        let title_y = window.y + 18;
+        session.pointer_down(title_x, title_y);
+        session.pointer_up();
+        session.pointer_down(title_x, title_y);
+        session.pointer_up();
+        assert!(session.wm.focused().unwrap().maximized);
     }
 
     #[test]

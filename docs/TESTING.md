@@ -307,3 +307,12 @@ command, target, QEMU version, and serial log when you report a hardware or
 QEMU result. If Rust, Wasmtime, GRUB, Playwright, or QEMU is unavailable, say
 which layer did not run. Do not replace a test with a generated success
 message.
+
+
+## UI tests (2026-12)
+
+`cargo test -p aurora --lib` covers paint primitives, vector icons, glass,
+stagger, Settings/Calculator/Files/Docs/Editor hit boxes, launcher arrow
+selection, double-click maximize, and existing render and budget checks.
+`preview_browser.py` keeps 154 checks including the 33 ms frame guard and
+memory stats. Before/after screenshots live in `docs/images/ui/`.

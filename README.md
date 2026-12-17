@@ -238,3 +238,12 @@ The top-level license is GPL-3.0. The selected Rust seed's README and Cargo
 manifests declared MIT; the crate metadata keeps that notice. See
 [the reference review](docs/REFERENCE_REVIEW.md) for the archive provenance and
 the license caveat.
+
+
+## Native Rust UI (2026-12)
+
+Every app except the Browser document view now paints a native Rust interface
+from `ui.rs` and `native_apps.rs`: grouped Settings cards, Monitor graphs,
+Files sidebar and preview, Editor preview toggle, Docs markdown pages, and
+vector icons across chrome. See [docs/UI.md](docs/UI.md) and the before/after
+screenshots in `docs/images/ui/`.

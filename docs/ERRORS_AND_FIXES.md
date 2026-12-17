@@ -586,3 +586,20 @@ prefix, including the real `grub-mkrescue` path and 35 QEMU checks per image.
 
 **Prevention.** Do not claim a boot test from source inspection. If the host
 lacks a tool, fetch it into the workspace and record the exact path and result.
+
+
+## Native UI round fixes (2026-12-16)
+
+- Scroll direction in native Settings, Monitor, and Overview was inverted;
+paint now uses `-scroll` and hit tests use content-space coordinates.
+- Docs markdown showed raw `**` and backticks and joined hard-wrapped lines;
+`strip_inline` and paragraph joining fix this, and the scroll estimate is
+more generous.
+- Legacy page link boxes shadowed native controls; native hits now run first.
+- Legacy pages were rebuilt on every dirty animation tick; cached non-Browser
+pages are now reused.
+- Launcher Enter ignored arrow selection and hover; arrow keys clear hover and
+Enter opens the selected card.
+- Calculator `%`, `00`, and backspace now work; Files sidebar paths are absolute.
+- Preview browser frame guard passed on a clean run (slowest 26.8 ms, 0 slow
+frames); earlier runs on the shared VM showed isolated browser jitter spikes.

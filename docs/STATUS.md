@@ -160,3 +160,13 @@ scope. Forms and most DOM APIs are out of scope beyond the documented sandbox
 subset. The preview host is one local script that
 copies the Rust framebuffer, forwards input, and performs browser fetches. It is
 not a JavaScript desktop and does not run the kernel.
+
+
+## UI round (2026-12-16)
+
+All non-Browser apps now paint native Rust interfaces with vector icons,
+glass, cards, graphs, markdown pages, and real hit testing. The launcher has
+keyboard selection, windows maximize on titlebar double-click, and the Docs
+app embeds this UI guide. Remaining gaps: unfocused windows show the native
+card instead of live app state, wallpaper layers are not cached yet, and the
+Browser start page still uses the document engine.

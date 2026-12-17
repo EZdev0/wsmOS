@@ -11,8 +11,10 @@
 
 use crate::apps;
 use crate::browser::Page;
+use crate::native_apps::{self, AppData};
 use crate::raster::Framebuffer;
 use crate::theme::{Theme, Wallpaper};
+use crate::ui;
 use crate::ui_text::{self, body, doc_small, head, small, title};
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -233,6 +235,8 @@ pub struct Shell {
     pub hover_progress: u8,
     /// Hovered launcher card, if any.
     pub menu_hover: Option<usize>,
+    /// Keyboard-selected launcher result.
+    pub menu_selected: usize,
     /// True when every subsystem is constructed. Set by the session, read by
     /// both input handling and the boot button so they cannot disagree.
     pub ready: bool,
@@ -249,6 +253,7 @@ impl Shell {
             hover: None,
             hover_progress: 0,
             menu_hover: None,
+            menu_selected: 0,
             ready: true,
             time_ms: 0,
         }
@@ -262,6 +267,7 @@ impl Shell {
             hover: None,
             hover_progress: 100,
             menu_hover: None,
+            menu_selected: 0,
             ready: true,
             time_ms: 0,
         }
@@ -333,6 +339,8 @@ pub struct Session<'a> {
     /// Desktop frame captured before the launcher opened. When present, the
     /// compositor reuses it instead of painting the whole desktop again.
     pub backdrop: Option<&'a Framebuffer>,
+    /// Native Rust app view data for the focused application.
+    pub native: Option<AppData<'a>>,
 }
 
 pub struct DesktopRenderer;
@@ -618,7 +626,14 @@ impl DesktopRenderer {
                 } else {
                     None
                 };
-                Self::paint_window(target, window, session.theme, focused, browser);
+                Self::paint_window(
+                    target,
+                    window,
+                    session.theme,
+                    focused,
+                    browser,
+                    session.native.as_ref(),
+                );
             }
             Self::paint_topbar(target, &session);
             Self::paint_dock(target, &session);
@@ -679,23 +694,39 @@ impl DesktopRenderer {
                 let cy = height * 38 / 100;
                 for step in 0..8 {
                     let radius = 100 + step * 38;
-                    Self::soft_disc(target, cx, cy, radius, accent, 5);
+                    Self::soft_disc(target, cx, cy, radius, accent, 2);
                 }
-                if theme.motion {
-                    let drift = (frame / 14) as i32;
-                    for index in 0..30i32 {
-                        let x = (hash(index as u32 * 73 + 11) % target.width.max(1) as u32) as i32;
-                        let y = (hash(index as u32 * 131 + 7) % (height as u32 + 90)) as i32 - 45;
-                        let y = (y + drift * (1 + index % 3)) % (height + 90) - 45;
-                        let depth = 26 + (index % 5) * 11;
-                        let size = if index % 7 == 0 { 2 } else { 1 };
-                        target.blend_rect(x, y, size, size, accent, depth as u8);
+                crate::ui::radial_glow_soft(target, cx, cy, 360, accent, 1);
+                let drift = if theme.motion { (frame / 18) as i32 } else { 0 };
+                let mut points = [(0i32, 0i32); 34];
+                for (index, point) in points.iter_mut().enumerate() {
+                    let index = index as i32;
+                    let x = (hash(index as u32 * 73 + 11) % target.width.max(1) as u32) as i32;
+                    let base_y = (hash(index as u32 * 131 + 7) % height as u32) as i32;
+                    let y = (base_y + drift * (1 + index % 3)) % (height + 60) - 30;
+                    let x = (x + drift * (index % 2)) % target.width.max(1);
+                    *point = (x, y);
+                }
+                // Faint connective lines between nearby points give the field
+                // its constellation depth without a full graph cost.
+                for (index, (x, y)) in points.iter().enumerate() {
+                    if index % 2 == 0 {
+                        let (nx, ny) = points[(index + 5) % points.len()];
+                        if (nx - x).abs() + (ny - y).abs() < 260 {
+                            crate::ui::line(target, *x, *y, nx, ny, accent, 10);
+                        }
                     }
-                } else {
-                    for index in 0..26i32 {
-                        let x = (hash(index as u32 * 73 + 11) % target.width.max(1) as u32) as i32;
-                        let y = (hash(index as u32 * 131 + 7) % height as u32) as i32;
-                        target.blend_rect(x, y, 1, 1, accent, 42);
+                }
+                for (index, (x, y)) in points.iter().enumerate() {
+                    let depth = if theme.motion {
+                        60 + (index as i32 % 5) * 16
+                    } else {
+                        70
+                    };
+                    let size = if index % 7 == 0 { 3 } else { 2 };
+                    target.blend_rect(*x, *y, size, size, accent, depth.min(150) as u8);
+                    if index % 7 == 0 {
+                        target.blend_rect(*x - 1, *y - 1, size + 2, size + 2, accent, 30);
                     }
                 }
             }
@@ -765,15 +796,19 @@ impl DesktopRenderer {
         while row <= radius {
             let remaining = radius * radius - row * row;
             let span = isqrt(remaining as u32) as i32;
-            let rows = (radius - row + 1).min(4);
-            target.blend_rect(cx - span, cy + row, span * 2, rows, color, alpha);
-            row += rows;
+            target.blend_rect(cx - span, cy + row, span * 2, 1, color, alpha);
+            row += 1;
         }
     }
 
     // ----------------------------------------------------------------- icons
 
     fn paint_icons(target: &mut Framebuffer, session: &Session) {
+        // Narrow screens use the dock launcher; desktop tiles would sit under
+        // the compact window and add noise at phone width.
+        if target.width < 640 {
+            return;
+        }
         for (index, app) in DesktopApp::ICONS.iter().copied().enumerate() {
             let cell = Self::icon_rect(index, target.width, target.height);
             if cell.bottom() > target.height - Self::DOCK_HEIGHT - Self::DOCK_BOTTOM - 8 {
@@ -792,13 +827,14 @@ impl DesktopRenderer {
             stroke_round(
                 target, tile_x, tile_y, tile_size, tile_size, 15, 0xffffff, 38,
             );
-            paint_app_glyph(
+            ui::icon(
                 target,
-                app,
-                tile_x + tile_size / 2,
-                tile_y + tile_size / 2,
-                26,
+                native_apps::app_icon(app),
+                tile_x + (tile_size - 24) / 2,
+                tile_y + (tile_size - 24) / 2,
+                24,
                 accent,
+                255,
             );
             let label = apps::entry(app).short;
             let label_y = tile_y + tile_size + 20;
@@ -835,7 +871,15 @@ impl DesktopRenderer {
             14,
         );
         let accent = session.theme.accent_rgb();
-        draw_launcher_glyph(target, menu.x + 9, menu.y + 7, accent);
+        ui::icon(
+            target,
+            ui::Icon::Grid,
+            menu.x + 7,
+            menu.y + 6,
+            15,
+            accent,
+            255,
+        );
         ui_text::draw(
             target,
             title(),
@@ -996,13 +1040,14 @@ impl DesktopRenderer {
                 if active { accent } else { 0xffffff },
                 if active { 120 } else { 22 },
             );
-            paint_app_glyph(
+            ui::icon(
                 target,
-                app,
-                tile_x + tile / 2,
-                tile_y + tile / 2,
-                if tile < 42 { 20 } else { 22 },
+                native_apps::app_icon(app),
+                tile_x + 10,
+                tile_y + 10,
+                22,
                 accent,
+                255,
             );
             if running {
                 let dot = 4;
@@ -1044,6 +1089,7 @@ impl DesktopRenderer {
         theme: Theme,
         focused: bool,
         browser: Option<&BrowserChrome>,
+        native: Option<&AppData>,
     ) {
         let rect = Self::window_motion_rect(window.rect, window.enter);
         let accent = window.app.accent(theme);
@@ -1111,14 +1157,14 @@ impl DesktopRenderer {
         target.blend_rect(rect.x, rect.y + bar - 1, rect.width, 1, 0xffffff, 18);
 
         // App icon, name, and category on the left.
-        let icon_size = 13;
-        paint_app_glyph(
+        ui::icon(
             target,
-            window.app,
-            rect.x + 18,
-            rect.y + 19,
-            icon_size,
+            native_apps::app_icon(window.app),
+            rect.x + 11,
+            rect.y + 12,
+            16,
             accent,
+            255,
         );
         let title_text = window.app.title();
         let name_x = rect.x + 32;
@@ -1179,16 +1225,25 @@ impl DesktopRenderer {
             content.height,
             COLOR_CREAM,
         );
-        match window.content {
-            Some(page) => page.paint_clipped(
-                target,
-                window.scroll,
-                content.x,
-                content.y,
-                content.width,
-                content.height,
-            ),
-            None => paint_app_card(target, &content, window.app, accent),
+        if window.app == DesktopApp::Browser {
+            if let Some(page) = window.content {
+                page.paint_clipped(
+                    target,
+                    window.scroll,
+                    content.x,
+                    content.y,
+                    content.width,
+                    content.height,
+                );
+            } else {
+                paint_app_card(target, &content, window.app, accent);
+            }
+        } else if let Some(data) = native.filter(|data| data.app == window.app) {
+            native_apps::paint(target, data);
+        } else {
+            // Unfocused native windows without a live view use the same
+            // vector card language instead of the legacy HTML page.
+            paint_app_card(target, &content, window.app, accent);
         }
         // The page fill is rectangular; mask the two bottom corners back to
         // the desktop so the 18 px frame radius stays visible.
@@ -1673,7 +1728,15 @@ impl DesktopRenderer {
             0xffffff,
             26,
         );
-        draw_search_glyph(target, field.x + 12, field.y + 12, COLOR_MUTED);
+        ui::icon(
+            target,
+            ui::Icon::Search,
+            field.x + 11,
+            field.y + 11,
+            16,
+            COLOR_MUTED,
+            230,
+        );
         let esc = Rect::new(field.right() - 44, field.y + 8, 34, 20);
         fill_round(target, esc.x, esc.y, esc.width, esc.height, 6, 0xffffff, 16);
         ui_text::draw_centered(
@@ -1728,7 +1791,12 @@ impl DesktopRenderer {
                 break;
             }
             let hovered = session.shell.menu_hover == Some(index);
-            let selected = index == 0;
+            let selected = index
+                == session
+                    .shell
+                    .menu_selected
+                    .min(results.len().saturating_sub(1))
+                || hovered;
             let y = card.y - if hovered { 2 } else { 0 };
             fill_round(
                 target,
@@ -1760,13 +1828,14 @@ impl DesktopRenderer {
             let tile_x = card.x + 12;
             let tile_y = y + (card.height - tile) / 2;
             fill_round(target, tile_x, tile_y, tile, tile, 10, 0xffffff, 16);
-            paint_app_glyph(
+            ui::icon(
                 target,
-                app,
-                tile_x + tile / 2,
-                tile_y + tile / 2,
-                19,
+                native_apps::app_icon(app),
+                tile_x + 8,
+                tile_y + 8,
+                20,
                 app.accent(session.theme),
+                255,
             );
             let text_x = card.x + 60;
             let tall = card.height >= 72;
@@ -1843,7 +1912,7 @@ impl DesktopRenderer {
             200,
             1,
         );
-        let axiom = "AXIOM / 1.0";
+        let axiom = "AURORA / 1.0";
         ui_text::draw(
             target,
             small(),
@@ -1853,7 +1922,11 @@ impl DesktopRenderer {
             accent,
             235,
         );
-        let help = "ENTER OPEN   ESC CLOSE   ALT+TAB";
+        let help = if results.is_empty() {
+            "ESC CLOSE   ALT+TAB"
+        } else {
+            "ENTER OPEN   ESC CLOSE   ALT+TAB"
+        };
         if narrow {
             ui_text::draw_tracked(
                 target,
@@ -1955,7 +2028,15 @@ impl DesktopRenderer {
         let pad = if width < 620 { 22 } else { 40 };
         let header_y = offset + 28;
         fill_round(target, pad, header_y, 28, 28, 9, accent, 255);
-        draw_launcher_glyph(target, pad + 8, header_y + 8, COLOR_SHELL);
+        ui::icon(
+            target,
+            ui::Icon::Grid,
+            pad + 7,
+            header_y + 7,
+            14,
+            COLOR_SHELL,
+            255,
+        );
         ui_text::draw_tracked(
             target,
             small(),
@@ -2042,7 +2123,7 @@ impl DesktopRenderer {
         }
 
         let ready = session.shell.ready;
-        let footer_y = offset + height - 104;
+        let footer_y = offset + height - if width < 620 { 112 } else { 104 };
         target.blend_rect(0, footer_y - 1, width, 1, 0xffffff, 22);
         let statuses = [
             (
@@ -2102,7 +2183,7 @@ impl DesktopRenderer {
             width - pad - button_width
         };
         let button_y = if width < 620 {
-            footer_y + 54
+            footer_y + 50
         } else {
             footer_y + 28
         };
@@ -2212,7 +2293,15 @@ fn paint_app_card(target: &mut Framebuffer, content: &Rect, app: DesktopApp, acc
         COLOR_CREAM,
     );
     let entry = apps::entry(app);
-    paint_app_glyph(target, app, content.x + 38, content.y + 42, 34, accent);
+    ui::icon(
+        target,
+        native_apps::app_icon(app),
+        content.x + 22,
+        content.y + 26,
+        32,
+        accent,
+        255,
+    );
     ui_text::draw(
         target,
         head(),
@@ -2402,6 +2491,7 @@ fn line(target: &mut Framebuffer, x0: i32, y0: i32, x1: i32, y1: i32, color: u32
     }
 }
 
+#[allow(dead_code)]
 fn paint_app_glyph(
     target: &mut Framebuffer,
     app: DesktopApp,
@@ -2641,6 +2731,7 @@ fn paint_app_glyph(
     }
 }
 
+#[allow(dead_code)]
 fn draw_launcher_glyph(target: &mut Framebuffer, x: i32, y: i32, accent: u32) {
     for row in 0..2 {
         for column in 0..2 {
@@ -2649,6 +2740,7 @@ fn draw_launcher_glyph(target: &mut Framebuffer, x: i32, y: i32, accent: u32) {
     }
 }
 
+#[allow(dead_code)]
 fn draw_search_glyph(target: &mut Framebuffer, x: i32, y: i32, color: u32) {
     stroke_circle(target, x + 5, y + 5, 4, color, 200);
     target.blend_rect(x + 9, y + 9, 4, 1, color, 200);
@@ -2738,6 +2830,7 @@ mod tests {
                 toast: None,
                 shell: Shell::desktop(),
                 backdrop: None,
+                native: None,
             },
         );
         assert_eq!(target.get(viewport.x, viewport.y), 0xff0000);
@@ -2765,6 +2858,7 @@ mod tests {
                     toast: None,
                     shell,
                     backdrop: None,
+                    native: None,
                 },
             );
         };
@@ -2837,6 +2931,7 @@ mod tests {
                     toast: None,
                     shell: Shell::desktop(),
                     backdrop: None,
+                    native: None,
                 },
             );
         };
@@ -2870,6 +2965,7 @@ mod tests {
                 toast: None,
                 shell: Shell::desktop(),
                 backdrop: None,
+                native: None,
             },
         );
         let mut reused = Framebuffer::new(640, 480);
@@ -2888,6 +2984,7 @@ mod tests {
                 toast: None,
                 shell: Shell::desktop(),
                 backdrop: Some(&cache),
+                native: None,
             },
         );
         assert_ne!(

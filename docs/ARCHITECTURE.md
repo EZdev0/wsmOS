@@ -88,3 +88,14 @@ The kernel VFS is in memory and resets on reboot. It is not a disk filesystem. T
 - `os/dist/aurora.wasm`: shared core compiled to `wasm32-unknown-unknown`.
 
 All three outputs are reproducible build artifacts and ignored by Git. `docs/BOOTING.md` describes how to create and run them.
+
+
+## Native paint modules (2026-12)
+
+- `os/crates/aurora/src/ui.rs`: rounded rects, shadows, gradients, soft glow,
+glass, vector icons, and motion curves.
+- `os/crates/aurora/src/native_apps.rs`: native Rust interfaces for every
+non-Browser app, plus shared hit boxes.
+- `desktop.rs` paints chrome and routes native views; `desktop_session.rs`
+builds `AppData` from live state and checks native hits before the page
+fallback. Legacy pages are cached and no longer rebuilt on every dirty tick.

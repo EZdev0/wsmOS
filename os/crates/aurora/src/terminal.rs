@@ -29,6 +29,11 @@ impl Terminal {
         Self::default()
     }
 
+    /// Visible scrollback lines, oldest first.
+    pub fn lines(&self) -> &[String] {
+        &self.lines
+    }
+
     /// Append a line, trimming the scrollback to its fixed bound.
     pub fn push_line(&mut self, line: &str) {
         self.lines.push(line.trim_end_matches('\r').to_string());

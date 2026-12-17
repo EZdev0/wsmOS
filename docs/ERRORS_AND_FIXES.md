@@ -603,3 +603,5 @@ Enter opens the selected card.
 - Calculator `%`, `00`, and backspace now work; Files sidebar paths are absolute.
 - Preview browser frame guard passed on a clean run (slowest 26.8 ms, 0 slow
 frames); earlier runs on the shared VM showed isolated browser jitter spikes.
+- CI clippy on `x86_64-unknown-none` failed because the kernel `Session`
+initializer lacked the new `native` field; the kernel now passes `native: None`.

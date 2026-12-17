@@ -527,6 +527,7 @@ impl Ui {
                 toast: None,
                 shell: aurora::desktop::Shell::desktop(),
                 backdrop: None,
+                native: None,
             },
         );
         if let Some(display) = &self.display {
